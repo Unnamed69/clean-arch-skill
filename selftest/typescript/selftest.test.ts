@@ -1,0 +1,224 @@
+/**
+ * Self-test for `templates/typescript/tests/architecture/arch-checks.ts`.
+ *
+ * Not copied into projects — this is the skill's OWN test suite proving the checks tool is
+ * correct before it ever reaches a project. Mirrors `selftest/python/test_selftest.py`.
+ *
+ * One tiny fixture per mechanical rule + per meta-check lives in `fixtures/<name>/src/...`. Each
+ * fixture is the shared boilerplate (every ring populated with an inert file, so RP-1's "ring
+ * matched no files" and RP-5's "wiring module missing" never fire as NOISE) plus exactly one
+ * injected violation — so asserting the exact rule-id set a fixture produces is a real isolation
+ * proof, not a coincidence of what else happened to be in the tree.
+ *
+ * `fixtures/clean_ok/` and the template itself (`templates/typescript/`) are the negative
+ * control: zero findings.
+ */
+import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import {
+  applyBaseline,
+  applyExceptions,
+  checkRp1RingRegistry,
+  checkRp5WiringModule,
+  createCtx,
+  defaultConfig,
+  hasAnyRing,
+  loadTypeScript,
+  MECHANICAL_CHECKS,
+  smellScan,
+  type Config,
+  type Finding,
+} from "../../templates/typescript/tests/architecture/arch-checks.ts";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const SKILL_ROOT = path.resolve(HERE, "..", "..");
+const ARCH_DIR = path.join(SKILL_ROOT, "templates", "typescript", "tests", "architecture");
+const ARCH_CHECKS_PATH = path.join(ARCH_DIR, "arch-checks.ts");
+const FIXTURES = path.join(HERE, "fixtures");
+
+const TS_MODULE = await loadTypeScript(HERE);
+
+function runAll(root: string, config: Config = defaultConfig()): Finding[] {
+  const ctx = createCtx(TS_MODULE, root, config);
+  let findings: Finding[] = [];
+  for (const fn of Object.values(MECHANICAL_CHECKS)) {
+    const result = fn(ctx);
+    if (result) findings = findings.concat(result);
+  }
+  findings = findings.concat(checkRp1RingRegistry(ctx));
+  findings = findings.concat(checkRp5WiringModule(ctx));
+  const { kept, stale } = applyExceptions(findings, config.archExceptions);
+  const { newViolations, resolved } = applyBaseline(kept, path.join(root, config.baselineFile));
+  return [...newViolations, ...stale, ...resolved];
+}
+
+function ruleIds(findings: Finding[]): Set<string> {
+  return new Set(findings.map((f) => f.ruleId));
+}
+
+// ---- one fixture per mechanical rule: exactly that rule id, nothing else ----
+
+const MECHANICAL_FIXTURES: Record<string, string> = {
+  ca01_dependency_rule: "CA-01",
+  ca03_utils_bottom: "CA-03",
+  ca05_no_constructor: "CA-05",
+  ca06_free_function: "CA-06",
+  ca09_service_locator: "CA-09",
+  ca10_import_guard: "CA-10",
+  ca11_tuple_port: "CA-11",
+  ca12_getattr_fallback: "CA-12",
+  ca12_in_operator_ternary: "CA-12",
+  ca13_nullable_collaborator: "CA-13",
+  ca15_wiring_await: "CA-15",
+  ca16_handler_imports_port: "CA-16",
+  ca17_while_true: "CA-17",
+};
+
+describe("one fixture per mechanical rule yields exactly its rule id", () => {
+  for (const [fixtureName, expectedRule] of Object.entries(MECHANICAL_FIXTURES).sort()) {
+    it(fixtureName, () => {
+      const found = runAll(path.join(FIXTURES, fixtureName));
+      expect(
+        ruleIds(found),
+        `expected only ${expectedRule}, got ${JSON.stringify(found.map((f) => [f.ruleId, f.path, f.line]))}`,
+      ).toEqual(new Set([expectedRule]));
+    });
+  }
+});
+
+it("the clean fixture yields nothing", () => {
+  expect(runAll(path.join(FIXTURES, "clean_ok"))).toEqual([]);
+});
+
+it("the template itself yields nothing", () => {
+  const templateRoot = path.join(SKILL_ROOT, "templates", "typescript");
+  const findings = runAll(templateRoot);
+  expect(findings, JSON.stringify(findings.map((f) => [f.ruleId, f.path, f.line, f.what]))).toEqual([]);
+});
+
+// ---- meta-checks ----
+
+describe("meta-checks", () => {
+  it("RP-1 unknown top-level package", () => {
+    const found = runAll(path.join(FIXTURES, "rp1_unknown_package"));
+    expect(ruleIds(found)).toEqual(new Set(["RP-1"]));
+    expect(found.some((f) => f.what.includes("rogue"))).toBe(true);
+  });
+
+  it("RP-1 empty ring", () => {
+    const found = runAll(path.join(FIXTURES, "rp1_empty_ring"));
+    expect(ruleIds(found)).toEqual(new Set(["RP-1"]));
+    expect(found.some((f) => f.what.includes("matched no files"))).toBe(true);
+  });
+
+  it("RP-3 stale exception", () => {
+    const config: Config = {
+      ...defaultConfig(),
+      archExceptions: [
+        { rule: "CA-05", path: "src/domain/nonexistent.ts", reason: "made up", owner: "nobody" },
+      ],
+    };
+    const found = runAll(path.join(FIXTURES, "rp3_stale_exception"), config);
+    expect(ruleIds(found)).toEqual(new Set(["RP-3"]));
+  });
+
+  it("RP-4 a resolved baseline entry must be removed", () => {
+    const found = runAll(path.join(FIXTURES, "rp4_baseline"));
+    expect(ruleIds(found)).toEqual(new Set(["RP-4"]));
+    expect(found.some((f) => f.what.includes("resolved"))).toBe(true);
+  });
+
+  it("RP-4 suppresses a still-present violation (the other half of the ratchet)", () => {
+    const config = defaultConfig();
+    const root = path.join(FIXTURES, "ca05_no_constructor");
+    const ctx = createCtx(TS_MODULE, root, config);
+    const findings = MECHANICAL_CHECKS["CA-05"]?.(ctx) ?? [];
+    expect(findings.length, "fixture must actually contain a CA-05 violation").toBeGreaterThan(0);
+    const baselinePath = path.join(root, config.baselineFile);
+    const key = findings[0] ? `${findings[0].ruleId} ${findings[0].path}:${findings[0].symbol}` : "";
+    fs.writeFileSync(baselinePath, `${key}\n`, "utf8");
+    try {
+      const { newViolations, resolved } = applyBaseline(findings, baselinePath);
+      expect(newViolations).toEqual([]);
+      expect(resolved).toEqual([]);
+    } finally {
+      fs.unlinkSync(baselinePath);
+    }
+  });
+
+  it("RP-5 missing wiring module", () => {
+    const found = runAll(path.join(FIXTURES, "rp5_missing_wiring"));
+    expect(ruleIds(found)).toEqual(new Set(["RP-5"]));
+  });
+});
+
+// ---- unlayered mode ----
+
+describe("unlayered mode", () => {
+  it("the unlayered fixture has no ring directories", () => {
+    const ctx = createCtx(TS_MODULE, path.join(FIXTURES, "unlayered"), defaultConfig());
+    expect(hasAnyRing(ctx)).toBe(false);
+  });
+
+  it("the smell scan finds every seeded smell", () => {
+    const ctx = createCtx(TS_MODULE, path.join(FIXTURES, "unlayered"), defaultConfig());
+    const found = smellScan(ctx);
+    const ids = ruleIds(found);
+    for (const expected of ["CA-05", "CA-06", "CA-08", "CA-10", "CA-12", "CA-17"]) {
+      expect(ids.has(expected), `missing ${expected}; got ${JSON.stringify([...ids])}`).toBe(true);
+    }
+  });
+
+  it("a layered fixture is not treated as unlayered", () => {
+    const ctx = createCtx(TS_MODULE, path.join(FIXTURES, "clean_ok"), defaultConfig());
+    expect(hasAnyRing(ctx)).toBe(true);
+  });
+
+  it("a lone utils/ dir (plus unregistered routes/, db/) is not treated as layered", () => {
+    // Part A regression: matches the Python kit's `unlayered_lone_utils` fixture.
+    const ctx = createCtx(TS_MODULE, path.join(FIXTURES, "unlayered_lone_utils"), defaultConfig());
+    expect(hasAnyRing(ctx)).toBe(false);
+  });
+
+  it("its smell scan has no RP-1 and dedupes the CA-09 double-pattern-match line", () => {
+    const ctx = createCtx(TS_MODULE, path.join(FIXTURES, "unlayered_lone_utils"), defaultConfig());
+    const found = smellScan(ctx);
+    expect(ruleIds(found).has("RP-1")).toBe(false);
+    const ca09Hits = found.filter(
+      (f) => f.ruleId === "CA-09" && f.path.endsWith("routes/a.ts") && f.line === 4,
+    );
+    expect(ca09Hits.length, JSON.stringify(ca09Hits)).toBe(1);
+  });
+});
+
+// ---- CLI contract (subprocess, exercises argv parsing + exit codes + --format json) ----
+
+function runCli(...args: string[]): { status: number | null; stdout: string; stderr: string } {
+  const result = spawnSync(process.execPath, [ARCH_CHECKS_PATH, ...args], { encoding: "utf8" });
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+describe("CLI contract", () => {
+  it("exits 1 on a violating fixture", () => {
+    const result = runCli("--root", path.join(FIXTURES, "ca06_free_function"));
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stdout).toContain("CA-06");
+  });
+
+  it("exits 0 on the clean fixture", () => {
+    const result = runCli("--root", path.join(FIXTURES, "clean_ok"));
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).not.toContain("FAIL");
+  });
+
+  it("reports the unlayered header and --format json", () => {
+    const result = runCli("--root", path.join(FIXTURES, "unlayered"), "--format", "json");
+    expect(result.status, result.stderr).toBe(1);
+    const body = JSON.parse(result.stdout) as { header: string; findings: unknown[] };
+    expect(body.header.startsWith("unlayered: smell scan")).toBe(true);
+    expect(body.findings.length).toBeGreaterThan(0);
+  });
+});

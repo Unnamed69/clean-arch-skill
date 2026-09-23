@@ -1,0 +1,166 @@
+// Package archcheck is the Go kit's mechanical tripwire tool. It mirrors the Python kit
+// (templates/python/tests/architecture/arch_checks.py) and the TypeScript kit
+// (templates/typescript/tests/architecture/arch-checks.ts): same Config shape (registration
+// points only), same CLI flags, same report/severity/baseline/exception machinery, same
+// layered-vs-unlayered detection.
+//
+// stdlib only: go/ast, go/parser, go/token — no golang.org/x/tools, no third-party module.
+package checks
+
+// RingConfig is one ring's registration: its directory (relative to Config.SrcRoot) and its
+// rank in the layer map (utils=0 .. bootstrap=4; main/cmd is the implicit entry point ring and
+// has no rank — see Ctx.RingOf).
+type RingConfig struct {
+	Path string
+	Rank int
+}
+
+// ThirdPartyAllowEntry is one RP-2 allow-list entry: a package import path a restricted ring may
+// use, with a reason and an owner.
+type ThirdPartyAllowEntry struct {
+	Module string
+	Reason string
+	Owner  string
+}
+
+// ArchException is one RP-3 tolerated exception: a rule id + path[:symbol] that is allowed to
+// keep violating, with a reason and an owner. A `path` may be a file or "file:symbol"; matching
+// is a substring match against a finding's "path:symbol" key.
+type ArchException struct {
+	Rule   string
+	Path   string
+	Reason string
+	Owner  string
+}
+
+// Config is the ENTIRE set of registration points (RP-1..RP-6) for the Go kit. A project whose
+// layout differs from the template does not edit archcheck's source — it passes
+// `--config path/to/overrides.json` with the same key names (see lang/go.md §Registration
+// points), or vendors this tool and edits Config directly.
+type Config struct {
+	// RP-1: the source root (relative to the repo root Ctx is built with) and the ring
+	// registry. A top-level directory under SrcRoot that matches no ring's Path[0] and is not
+	// in IgnoredTopDirs fails loudly (`unknown package '<x>' under <SrcRoot>`).
+	SrcRoot string `json:"src_root"`
+
+	// ModulePathOverride, when set, is used instead of reading go.mod's `module` line — for a
+	// target repo audited without go.mod being resolvable (rare; go.mod is preferred).
+	ModulePathOverride string `json:"module_path_override"`
+
+	ArchRings map[string]RingConfig `json:"arch_rings"`
+
+	// Top-level directories under SrcRoot that are neither a ring nor an unregistered package —
+	// e.g. testsupport (test-only fakes, see CA-19). Never flagged by RP-1, never scanned by the
+	// hand-written-code checks.
+	IgnoredTopDirs []string `json:"ignored_top_dirs"`
+
+	// Rings at the same rank that may never import each other (CA-01).
+	SiblingRings [][]string `json:"sibling_rings"`
+
+	// RP-2: per-ring third-party allow-list. Empty by default — a new third-party import in a
+	// restricted ring is a registration point.
+	ThirdPartyAllow map[string][]ThirdPartyAllowEntry `json:"thirdparty_allow"`
+
+	// RP-3: tolerated exceptions.
+	ArchExceptions []ArchException `json:"arch_exceptions"`
+
+	// RP-4: the ratchet baseline file (refactor mode only), relative to the repo root. Lines are
+	// "RULE-ID path[:symbol]", no line numbers, `#`-comments allowed. Absent file = no ratchet.
+	BaselineFile string `json:"baseline_file"`
+
+	// RP-5: the wiring module CA-15 scans for Open/Ping/Connect/Dial/Start/http.Get calls and
+	// goroutines, relative to the repo root.
+	WiringModule string `json:"wiring_module"`
+
+	// RP-6: generated-code directories (relative to SrcRoot), exempt from every hand-written
+	// check.
+	GeneratedDirs []string `json:"generated_dirs"`
+
+	// Sub-ring paths several checks need (relative to SrcRoot).
+	ProvidersDir    string `json:"providers_dir"`
+	RepositoriesDir string `json:"repositories_dir"`
+	PortsDir        string `json:"ports_dir"`
+	BootstrapDir    string `json:"bootstrap_dir"`
+	CmdDir          string `json:"cmd_dir"` // relative to the REPO ROOT, not SrcRoot — Go's entry point lives outside internal/
+
+	// CA-08: the settings package's import path suffix (after the module path) and the rings
+	// allowed to import it besides "ring == infrastructure && path startswith ProvidersDir/".
+	SettingsPackage      string   `json:"settings_package"`
+	SettingsAllowedRings []string `json:"settings_allowed_rings"`
+
+	// CA-09: service-locator shapes, regex over raw source lines.
+	ServiceLocatorPatterns []string `json:"service_locator_patterns"`
+
+	// CA-12/CA-13 scope.
+	ContractOwningRings       []string `json:"contract_owning_rings"`
+	NullableCollaboratorRings []string `json:"nullable_collaborator_rings"`
+
+	// CA-14: the provider/lifecycle method names the composition root may always call.
+	LifecycleMethods []string `json:"lifecycle_methods"`
+
+	// CA-18: SQL-looking string literal detector (word-boundary regex, case-insensitive), and
+	// whether the project has adopted CA-18 at all (nil/empty QueriesDir => N/A, never FAIL —
+	// same convention as the Python/TS kits).
+	QueriesDir        string `json:"queries_dir"`
+	SQLKeywordPattern string `json:"sql_keyword_pattern"`
+}
+
+// DefaultConfig is the template project's own configuration — every path below is exactly where
+// templates/go/ puts that ring.
+func DefaultConfig() Config {
+	return Config{
+		SrcRoot: "internal",
+		ArchRings: map[string]RingConfig{
+			"utils":          {Path: "utils", Rank: 0},
+			"domain":         {Path: "domain", Rank: 1},
+			"usecases":       {Path: "usecases", Rank: 2},
+			"interfaces":     {Path: "interfaces", Rank: 3},
+			"infrastructure": {Path: "infrastructure", Rank: 3},
+			"bootstrap":      {Path: "bootstrap", Rank: 4},
+		},
+		IgnoredTopDirs: []string{"testsupport"},
+		SiblingRings:   [][]string{{"interfaces", "infrastructure"}},
+		ThirdPartyAllow: map[string][]ThirdPartyAllowEntry{
+			"domain":                      {},
+			"usecases":                    {},
+			"utils":                       {},
+			"interfaces":                  {},
+			"infrastructure.repositories": {},
+		},
+		ArchExceptions:  nil,
+		BaselineFile:    "arch-baseline.txt",
+		WiringModule:    "internal/bootstrap/wire.go",
+		GeneratedDirs:   []string{},
+		ProvidersDir:    "infrastructure/providers",
+		RepositoriesDir: "infrastructure/repositories",
+		PortsDir:        "usecases/ports",
+		BootstrapDir:    "bootstrap",
+		CmdDir:          "cmd",
+
+		SettingsPackage:      "internal/infrastructure",
+		SettingsAllowedRings: []string{"bootstrap"},
+
+		ServiceLocatorPatterns: []string{
+			`\bcontext\.WithValue\(`,
+			`\bServiceLocator\b`,
+			`\bsync\.OnceValue\b.*[Cc]lient`,
+		},
+		ContractOwningRings:       []string{"domain", "usecases", "bootstrap"},
+		NullableCollaboratorRings: []string{"domain", "usecases", "interfaces", "bootstrap"},
+		LifecycleMethods:          []string{"Open", "Close"},
+
+		QueriesDir:        "",
+		SQLKeywordPattern: `^\s*(SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM|WITH|CREATE\s+TABLE|ALTER\s+TABLE|DROP\s+TABLE)\b`,
+	}
+}
+
+// Severity ranks every rule id S1 (structural) .. S4 (recommended) — see references/rules.md
+// §Severity. Used only to ORDER the report; every FAIL/REVIEW is still reported regardless of
+// class.
+var Severity = map[string]string{
+	"CA-01": "S1", "CA-02": "S3", "CA-03": "S3", "CA-04": "S1", "CA-05": "S3",
+	"CA-06": "S3", "CA-07": "S1", "CA-08": "S2", "CA-09": "S1", "CA-10": "S2",
+	"CA-11": "S2", "CA-12": "S2", "CA-13": "S2", "CA-14": "S2", "CA-15": "S1",
+	"CA-16": "S1", "CA-17": "S3", "CA-18": "S4", "CA-19": "S4",
+	"RP-1": "S1", "RP-3": "S1", "RP-4": "S1", "RP-5": "S1",
+}

@@ -1,0 +1,454 @@
+# Go
+
+What `SKILL.md` Step 0 promises for this language. Rule text and severities stay in
+`references/rules.md`; this file only supplies the Go-specific mechanics.
+
+## Ring directories
+
+Entry point is `cmd/<app>/main.go`; everything else lives under `internal/` (Go's own visibility
+boundary already gives the layer map teeth: nothing outside this module can import `internal/`).
+Go package names cannot contain `_` or `-`, so ring directory names are single lowercase words:
+`usecases` (not `use_cases`), `interfaces`, `infrastructure`, `bootstrap`, `utils`.
+
+| Ring | Directory | Notes |
+|---|---|---|
+| utils | `internal/utils/` | stdlib only, one category per file |
+| domain | `internal/domain/entities/`, `internal/domain/rules/` | pure |
+| usecases | `internal/usecases/`, `internal/usecases/ports/`, `internal/usecases/dto/` | ports own the records crossing them |
+| interfaces | `internal/interfaces/http/handlers/` (or `cli/`, `grpc/`…) | sibling of infrastructure |
+| infrastructure | `internal/infrastructure/providers/`, `internal/infrastructure/repositories/` | sibling of interfaces |
+| bootstrap | `internal/bootstrap/` | `wire.go` (`ContainerBuilder.Wire()`) + `Container` (`Start`/`Close`) + `Server` |
+| main | `cmd/<app>/main.go` | entry point; the one free-function exemption besides `utils/` and constructors |
+
+Test-only fakes live in `internal/testsupport/` — not a ring, `IgnoredTopDirs` in Config, exempt
+from every hand-written check (CA-19 covers it a different way: the compiler, since
+`internal/testsupport` is built as part of `go build ./...`/`go test ./...`).
+
+## Idiom mapping
+
+| Concept | Go spelling |
+|---|---|
+| Component | a struct + methods |
+| Constructor DI | `func NewX(deps...) *X` (or a small value type by value), fields **unexported** |
+| Port (interface) | an `interface` declared in `usecases/ports/<name>.go`. Go idiom prefers **consumer-side** interfaces (declared next to the code that calls them, not next to the implementation) — ports living in `usecases/ports` already ARE the consumer side, so this is consistent with, not a deviation from, normal Go style |
+| Named immutable record | a struct returned **by value**, unexported-or-plain fields, no tuple-ish multi-return beyond `(T, error)` |
+| CA-11 Go form | a port method returns at most `(T, error)`, or `T`, or `error` alone — more than one non-error result fails |
+| Null Object | a zero-size struct (`type NoX struct{}`) implementing the port, declared beside it |
+| Lifecycle pair | `Open(ctx context.Context) error` / `Close(ctx context.Context) error` on every provider; a no-op `Open` if the client is lazy |
+| Settings | a plain struct parsed from env **only** in `infrastructure/` (the settings file itself), `bootstrap/`, and `cmd/` — `NewSettingsFromEnv()` is a constructor (CA-06 exempt by name), the three env-parsing helpers it calls are METHODS on a zero-size `envReader`, never package-level functions (a package-level `func envInt(...)` would itself be a CA-06 violation — see the template's `internal/infrastructure/settings.go`) |
+| Handler / controller | a struct taking interactors through `NewX(...)`, exposing `Register(mux *http.ServeMux)` |
+| Composition root | `ContainerBuilder.Wire() *Container` (a plain **method**, no I/O, no goroutine) + `Container.Start(ctx) error` (probe through a port, open providers in boot order) + `Container.Close(ctx) error` (reverse order, idempotent) |
+| Entry point | `cmd/<app>/main.go`, `func main()` |
+
+**Why `Wire()` must be a method, not a package-level `func`:** a package-level `func Wire() *Container`
+would itself trip CA-06 (no free functions outside `utils/`/constructors/`main`) — the template
+and every fixture in `selftest/go/` use `func (b *ContainerBuilder) Wire() *Container` for exactly
+this reason; a from-scratch mutation-check fixture that used a package-level `Wire()` produced a
+spurious CA-06 finding on its own boilerplate during Part B's gate run, before this was caught.
+
+## Registration points (RP-1…RP-6) — where they live in this repo
+
+All six live in ONE place: `DefaultConfig()` in `tools/archcheck/checks/config.go`.
+
+| Id | Config field(s) |
+|---|---|
+| RP-1 | `Config.SrcRoot`, `Config.ArchRings`, `Config.IgnoredTopDirs` |
+| RP-2 | `Config.ThirdPartyAllow` (per ring: `[]ThirdPartyAllowEntry{Module, Reason, Owner}`) |
+| RP-3 | `Config.ArchExceptions` (`[]ArchException{Rule, Path, Reason, Owner}`) |
+| RP-4 | `Config.BaselineFile` |
+| RP-5 | `Config.WiringModule` |
+| RP-6 | `Config.GeneratedDirs` |
+
+A project whose layout differs from the template does not edit `archcheck`'s source — it passes
+`--config path/to/overrides.json` (JSON matching `Config`'s field names) to the vendored copy, or
+edits `DefaultConfig()` directly after `init` copies `templates/go/` in (a project owns its copy).
+
+## §Checks
+
+| Rule | Check function (`tools/archcheck/checks/`) | Command |
+|---|---|---|
+| CA-01 dependency-rule | `CheckCA01` | `go test ./... -run 'TestArchitecture/CA-01'` |
+| CA-02 framework-free-core | `CheckCA02` (scope: `domain`+`usecases` only — `utils` is already covered more strictly by CA-03; see Divergences) | `go test ./... -run 'TestArchitecture/CA-02'` |
+| CA-03 utils-at-the-bottom | `CheckCA03` | `go test ./... -run 'TestArchitecture/CA-03'` |
+| CA-04 ports-owned-inward | `CheckCA04` (mechanical subset only — `usecases` importing `infrastructure` directly; a strict subset of CA-01, so it always co-fires with it, same as the Python kit's own note) | `go test ./... -run 'TestArchitecture/CA-04'` |
+| CA-05 constructor-injection | `CheckCA05` (heuristic: a `NewX` func calling another local `NewX`-shaped func; "constructs no collaborator" stays review, same as every kit) | `go test ./... -run 'TestArchitecture/CA-05'` |
+| CA-06 no-free-functions | `CheckCA06` (Go form below) | `go test ./... -run 'TestArchitecture/CA-06'` |
+| CA-07 providers-and-repositories | `CheckCA07` | `go test ./... -run 'TestArchitecture/CA-07'` |
+| CA-08 config-as-values | `CheckCA08` | `go test ./... -run 'TestArchitecture/CA-08'` |
+| CA-09 no-service-locator | `CheckCA09` (grep patterns over raw lines; the `context.WithValue(` pattern is reported as **REVIEW** not FAIL — see Divergences) | `go test ./... -run 'TestArchitecture/CA-09'` |
+| CA-10 fail-loud-boot | `CheckCA10` (Go form below) | `go test ./... -run 'TestArchitecture/CA-10'` |
+| CA-11 named-port-shapes | `CheckCA11` (Go form: >1 non-error result) | `go test ./... -run 'TestArchitecture/CA-11'` |
+| CA-12 read-ports-directly | `CheckCA12` (Go form below) | `go test ./... -run 'TestArchitecture/CA-12'` |
+| CA-13 null-object-not-null | `CheckCA13` (Go form, limited — see Not mechanically checkable) | `go test ./... -run 'TestArchitecture/CA-13'` |
+| CA-14 probe-through-ports | `CheckCA14` (name-based derived guard set) | `go test ./... -run 'TestArchitecture/CA-14'` |
+| CA-15 composition-root-wires | `CheckCA15` (Go form below) | `go test ./... -run 'TestArchitecture/CA-15'` |
+| CA-16 handlers-take-interactors | `CheckCA16` | `go test ./... -run 'TestArchitecture/CA-16'` |
+| CA-17 drivers-outside-use-cases | `CheckCA17` (Go form below) | `go test ./... -run 'TestArchitecture/CA-17'` |
+| CA-18 queries-outside-code (recommended) | `CheckCA18` — returns `nil` (n/a, never FAIL) unless `Config.QueriesDir` is set | `go test ./... -run 'TestArchitecture/CA-18'` |
+| CA-19 support-helpers-typechecked (recommended) | not a separate check — `go vet ./...` + `go build ./...` (which includes `internal/testsupport`, imported by the tests in `internal/usecases` and `internal/bootstrap`) already fails on a fake's constructor-arity drift, since Go's compiler enforces argument counts/types at every call site, including test files | `go build ./... && go vet ./...` |
+
+Everything else in `rules.md` for each rule (the "why", the smell, the full fix) is prose; the
+table above is the mechanical half only.
+
+## The checker itself: stdlib-only, split main/library
+
+`tools/archcheck/` is TWO packages, not one:
+
+- `tools/archcheck/checks/` — a plain library package (`package checks`): `Config`, `Ctx`,
+  `Finding`, every `CheckCA*`/`CheckRP*` function, `RunAll`, `SmellScan`, report/baseline/exception
+  machinery. Only `go/ast`, `go/parser`, `go/token` (plus generic stdlib: `regexp`, `sort`,
+  `strings`, `os`, `path/filepath`) — no `golang.org/x/tools`, no third-party module, exactly as
+  specified.
+- `tools/archcheck/main.go` — a thin `package main` CLI that imports `checks` and wires up flags.
+
+**Why the split, and not one `package main`:** Go forbids importing a package literally declared
+`package main` from anywhere else. `selftest/go/` is a SEPARATE Go module (its own `go.mod`, a
+`replace` directive pointing at `../../templates/go`) — exactly like the Python kit's
+`sys.path.insert` and the TS kit's relative import let their selftests reach the checks code
+without copying it. Splitting the CLI from the library is the Go-idiomatic way to get the same
+property: `go run ./tools/archcheck --root .` still works (that directory is still `package main`),
+and `selftest/go` imports `example.com/app/tools/archcheck/checks` directly. `templates/go/tools/archcheck/checks/archcheck_test.go`
+is the project's own arch test, living inside the library package for the same reason.
+
+## Arch test command
+
+```sh
+go test ./tools/archcheck/... -run TestArchitecture
+```
+
+Full suite (what every commit runs): `go build ./... && go vet ./... && go test ./...`. Every
+mechanical check re-parses the AST fresh from `go/parser` on every run — no cache to go stale.
+
+Audit a repo directly, no vendoring, no `go.mod` edits to the target:
+
+```sh
+cd ~/.claude/skills/clean-arch/templates/go
+go run ./tools/archcheck --root /path/to/repo
+go run ./tools/archcheck --root /path/to/repo --config overrides.json --format json
+```
+
+Inside a project that vendored `templates/go/tools/archcheck/`:
+
+```sh
+go run ./tools/archcheck --root .
+```
+
+## Module path resolution
+
+`Ctx` reads the TARGET repo's own `go.mod` `module` line (not this skill's) to map an import path
+back to a ring: `<module>/<SrcRoot>/<ring-top-dir>/...` → ring name. `Config.ModulePathOverride`
+skips the `go.mod` read for a target that has none yet (a fixture, or a `--root` pointed at a
+subtree) — every `selftest/go/fixtures/*` has its own throwaway `go.mod` (`module fixture`) instead,
+since a real `go.mod` is simpler than threading an override through the CLI, and the checker only
+**parses** (`go/parser`), never builds, so the module never needs to actually resolve or compile.
+
+## CA-06 in Go form
+
+A package-level `func` outside `utils/` is legal ONLY as `main` (in `cmd/`) or a constructor
+matching `^New[A-Z]\w*$`. `init()` is FAIL **outside `cmd/`** — a boot-order surprise that also
+undermines CA-15's two-phase boot if it lands in `bootstrap/` or a provider. A package-level `var`
+holding anything other than a sentinel `errors.New(...)`/`fmt.Errorf(...)` call is FAIL (mutable or
+non-trivial package state); `const` declarations are never scanned (Go's `const` is a compile-time
+value by construction — there is no non-constant `const` to catch).
+
+## CA-09 Go spellings
+
+`context.WithValue(`, `ServiceLocator`, `sync.OnceValue(...).*[Cc]lient` (a lazily-initialized
+package-level client held behind `sync.OnceValue`) — grepped over raw source lines,
+`Config.ServiceLocatorPatterns`. **`context.WithValue(` is reported as REVIEW, not FAIL** — see
+Divergences below; a real-code scan is what surfaced this and the fix is deliberate, not an
+oversight.
+
+## CA-10 Go form
+
+Two shapes:
+
+- A build-tag stub: a file under `internal/` whose leading (pre-`package`) comment block contains
+  a `//go:build` constraint with a `!` (negation) anywhere in the expression — a fake
+  implementation swapped in when a tag is ABSENT. Reported as **REVIEW**, not FAIL: Go's compiler
+  already turns a genuinely missing module into a build error, so the only remaining risk is a
+  DELIBERATE degraded-mode stub, which needs a human to judge whether the product actually
+  specified that mode (rules.md's own Fix line: "unless the product explicitly specifies one").
+- `recover()` inside `bootstrap/` — FAIL. Swallowing a boot error is the one shape Go's compiler
+  cannot catch for you (a `recover()` is perfectly valid Go anywhere else).
+
+## CA-11 Go form
+
+Every method on an `interface` type declared directly under `usecases/ports/` is scanned
+(`go/ast.InterfaceType`, `FuncType.Results`). A result whose type is the bare identifier `error`
+does not count toward the limit; every other result does (by name count, so `(a, b int)` counts as
+two). More than one non-error result fails — this also naturally allows the two idiomatic Go
+return shapes rules.md itself calls out: `(T, error)` and a bare `T` or `error`.
+
+## CA-12 Go form
+
+A type assertion to an ANONYMOUS interface with a two-armed `if`/`else` and a comma-ok form:
+
+```go
+if v, ok := x.(interface{ Foo() T }); ok {
+    return v.Foo()
+} else {
+    return defaultValue
+}
+```
+
+Detected structurally (`*ast.IfStmt` with both `Init` — an `*ast.AssignStmt` whose RHS is an
+`*ast.TypeAssertExpr` — and `Else`, and the asserted type is an `*ast.InterfaceType` literal, not a
+named type), scoped to `Config.ContractOwningRings` (`domain`, `usecases`, `bootstrap`). Matching a
+NAMED interface (`x.(SomeInterface)`) is legal — CA-12 is specifically about hedging on an
+UNNAMED, ad-hoc contract instead of declaring the member on the port you already own.
+
+## CA-13 Go form — limited, and why
+
+Scope: `domain`, `usecases`, `interfaces`, `bootstrap` (`Config.NullableCollaboratorRings`), same
+as every other kit. The check catches ONE concrete shape: a nil comparison on a field read through
+the method RECEIVER —
+
+```go
+func (t *Thing) Run() {
+    if t.notifier != nil {   // <- flagged: t.notifier is a field on the receiver t
+        t.notifier.Notify()
+    }
+}
+```
+
+**What it does NOT catch** (see "Not mechanically checkable" below): a nilable CONSTRUCTOR
+PARAMETER compared before ever being assigned to a field. Both are the same rule, but only the
+field-on-receiver shape is checkable without `go/types` + full module resolution (which this
+stdlib-only tool deliberately does not attempt — see the next section).
+
+## CA-14 Go form
+
+A derived, name-based survivor set, exactly as `rules.md` specifies: every EXPORTED method on a
+struct under `infrastructure/providers/` (`providerMethods`), minus every method name any
+`interface` under `usecases/ports/` declares (`portMethods`), minus `Config.LifecycleMethods`
+(`Open`, `Close`). Any call to a survivor's name (`x.Survivor(...)`, matched by selector name only,
+not by receiver type) found anywhere under `bootstrap/` fails. Name-only matching means a
+coincidental name collision between an unrelated provider method and a bootstrap call to something
+else entirely could theoretically false-positive — accepted, same trade-off `rules.md` itself
+documents for this rule ("a derived guard set… so a rename cannot silently hollow it out").
+
+## CA-15 Go form
+
+The wiring module (`Config.WiringModule`, default `internal/bootstrap/wire.go`) may not contain:
+
+- a call whose method name (selector) is `Open`, `Ping`, `Connect`, `Dial`, or `Start` — matched by
+  NAME only (so `container.Start()` calling itself recursively would also trip this; in practice
+  the wiring file has no reason to call anything named `Start` at all)
+- `http.Get(...)` specifically (package-qualified, since `Get` alone is too common a method name to
+  ban everywhere)
+- a `go` statement (goroutine) anywhere in the file
+
+Scope is the ONE file named by `Config.WiringModule`, not the whole `bootstrap/` ring — `Server.Run`
+(also in `bootstrap/`) legitimately spawns a goroutine to serve HTTP while the main goroutine
+watches `ctx.Done()`, and flagging that would be a false positive on the template's OWN code.
+
+## CA-17 Go form
+
+Two shapes, both scoped to `usecases/`:
+
+- `for {}` — no `Cond`, `Init`, or `Post` clause — whose body contains no `break`/`return` ANYWHERE
+  in it (a simple `ast.Inspect` over the whole body, not limited to the loop's own nesting level —
+  a coarser check than the TS kit's "own break at this nesting level" precision fix; a `break`
+  belonging to an inner `switch`/`select`/loop inside the outer `for {}` would be miscredited to
+  the outer loop and suppress a real finding. Documented as a known gap, not silently accepted —
+  see "Divergences" below).
+- `time.Tick(...)` / `time.NewTicker(...)` — package-qualified call, anywhere under `usecases/`.
+
+## Unlayered / smell-scan mode
+
+`Ctx.HasAnyRing()` decides layered vs. smell-scan (`SKILL.md` §audit), with the SAME fix Part A
+landed in the Python/TS kits: layered only when ≥2 ring top-level dirs are present under
+`Config.SrcRoot`, OR exactly 1 is present AND the wiring module already exists on disk. A lone
+`internal/utils/` (plus unrelated, unregistered dirs like `routes/`, `db/`) must run smell-scan
+mode, not flood RP-1 findings for every unrelated directory — `selftest/go/fixtures/unlayered_lone_utils`
+is this exact shape, mirroring the Python/TS regression fixture.
+
+`SmellScan` reuses whichever mechanical checks are already unscoped (`CheckCA05`, `CheckCA09`,
+`CheckCA10`), and runs a WIDENED, unscoped version of the ring-scoped ones:
+
+- CA-06 narrows to package-level funcs whose body matches an I/O-hint regex (`os.Open`,
+  `os.Getenv`, `http.Get`, `sql.Open`, `net.Dial`, `exec.Command`, …) — a plain "no free functions
+  outside utils" scan would flag nearly every function in a repo with no ring structure at all,
+  which is not an informative signal (mirrors the Python kit's own `_IO_HINTS` heuristic).
+- CA-08 scans `os.Getenv`/`os.LookupEnv`/`os.Environ` calls anywhere (there is no
+  providers/bootstrap ring yet to scope "outside" against).
+- CA-12/CA-17 reuse the SAME AST-shape helpers the mechanical checks use, just called with
+  `c.Files()` (every file) instead of a ring-filtered subset.
+
+All findings are deduped before returning (`DedupeFindings`) — see the next section.
+
+## Dedupe (Part A parity fix, present from day one in the Go kit)
+
+`DedupeFindings` collapses findings identical on `(RuleID, Path, Line, What)`, keeping the first
+occurrence. This exists because CA-09's line-by-line regex scan can match TWO patterns on the same
+line (e.g. `Container.Get(app.locals.token)` matches both `\bContainer\.Get\(`-shaped and
+`\bapp\.locals\b`-shaped patterns in the TS kit; the Go kit's own patterns are less prone to this
+by choice, but the mechanism is identical and proven by `selftest/go/fixtures/unlayered_lone_utils`,
+whose seeded line matches two Go patterns at once). Called at the end of `CheckCA09` itself and
+again over the merged set in `RunAll`/`SmellScan`.
+
+## Init mutation check
+
+Apply this mutation, run `go test ./... -run 'TestArchitecture/CA-06'`, see it fail naming
+`file:line`, then revert:
+
+```go
+// internal/usecases/create_greeting.go — add a free function outside utils/
+func debugDump(x string) {
+	println(x)
+}
+```
+
+(CA-06 was picked because it needs no live dependency and no existing type to break — the smallest
+mutation that proves the tripwire fires, same reason the Python/TS kits picked it. Verified during
+Part B's gate: planting this produced `FAIL CA-06 no-free-functions internal/usecases/create_greeting.go:49`;
+reverting returned the suite to green.)
+
+## Hook commands
+
+**Plain `.git/hooks/pre-commit`** (no framework needed):
+
+```sh
+#!/bin/sh
+set -e
+go build ./... && go vet ./... && go test ./... -run TestArchitecture
+```
+
+```sh
+chmod +x .git/hooks/pre-commit
+```
+
+**lefthook** (if the repo already uses it):
+
+```yaml
+# lefthook.yml
+pre-commit:
+  commands:
+    clean-arch:
+      run: go test ./... -run TestArchitecture
+```
+
+**GitHub Actions job:**
+
+```yaml
+name: architecture
+on: [push, pull_request]
+jobs:
+  arch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+      - run: go build ./...
+      - run: go vet ./...
+      - run: go test ./...
+      - run: go run ./tools/archcheck --root .
+```
+
+## Audit command
+
+```sh
+go run ./tools/archcheck --root <repo-root> [--config <json>] [--format text|json] [--write-baseline]
+```
+
+Exit code 1 on any FAIL/finding (matches `SKILL.md` Mode: audit report shape — FAIL/REVIEW, ranked
+S1→S4). Read-only; never writes except `--write-baseline`.
+
+## Not mechanically checkable, and why
+
+- **CA-04's "port-as-parameter-type" and DTO-mapping halves** — same as every kit: no cheap
+  mechanical proof that a returned value is "a DTO, not a leaked domain entity" without a type
+  checker resolving both types' declarations and comparing them structurally.
+- **CA-05's "constructs no collaborator" (general case)** — the heuristic only catches a `NewX`
+  calling another `NewX`; a constructor building a collaborator via a composite literal
+  (`&Thing{db: &Database{}}`) or a non-`NewX`-named helper is invisible to it. Flagged as review in
+  every kit for the same reason: telling "a collaborator" from "a value" needs to know the field's
+  role, not just its shape.
+- **CA-13's nilable CONSTRUCTOR PARAMETER (as opposed to a field-on-receiver nil check)** — needs
+  `go/types` to resolve which parameter got assigned to which field across a constructor body
+  (`t.notifier = notifier; if notifier == nil { ... }` two lines later, or worse, several calls
+  removed). `go/types` is stdlib (not `x/tools`), but making it WORK on an arbitrary target repo
+  needs an `Importer` capable of resolving that repo's whole dependency graph — the exact
+  "single dependency, no build step, works on any repo with no setup" property this tool is
+  designed to preserve would be lost. Left as a documented gap, same category as the TS kit's own
+  CA-12 "optional-chaining on a port-typed field" gap.
+- **CA-17's "own break at this nesting level"** — the Go check's `bodyHasBreakOrReturn` scans the
+  WHOLE loop body via `ast.Inspect`, unlike the TS kit's nesting-aware `_OwnBreakFinder`. A `break`
+  inside a nested `switch`/`select`/inner-loop would be miscredited to the outer `for {}` and
+  suppress a real finding. Not fixed in this pass — noted here rather than silently accepted; a
+  future pass should port the TS kit's nesting-boundary walk.
+- **CA-19** — the compiler already covers it (`go vet`/`go build`/`go test`), same as the TS kit's
+  reliance on `tsc --noEmit`; no separate Go check exists.
+- **CA-02's "framework-free" as applied to `utils/`** — deliberately NOT scoped there (see
+  Divergences) even though `rules.md`'s prose lists `utils/` in CA-02's Scope line; CA-03 already
+  bans ALL third-party imports from `utils/` (a strict superset of CA-02's allow-list check), so
+  scoping CA-02 there too would only ever produce a duplicate finding, never a novel one.
+
+## Divergences from the Python/TS kits
+
+1. **`checks`/`main` package split** (see above) — a Go-specific consequence of "cannot import
+   `package main`"; the Python kit uses `sys.path.insert`, the TS kit a relative import, neither of
+   which needed a package split because neither language has this restriction.
+2. **CA-02 does not scope `utils/`** — the Python kit's `check_ca_02` ALSO only scopes
+   `("domain", "use_cases")` despite `rules.md`'s prose listing `utils/`; the Go kit matches the
+   Python kit's ACTUAL behaviour (not its prose) for the reason above. Confirmed by reading
+   `check_ca_02` directly rather than assuming the doc was authoritative.
+3. **CA-09's `context.WithValue(` pattern is REVIEW, not FAIL** — found empirically during the real-code
+   scan gate (`internal/app/domain/contextkey/contextkey.go` in a real service: `WithUserID`/
+   `WithUserPayload` pass a plain string through `context.Context`, a completely idiomatic and
+   harmless Go pattern for request-scoped values, not a service locator). The regex cannot tell
+   "stashing a collaborator" from "passing a request-scoped value" without type information, so the
+   Go kit downgrades this ONE pattern to REVIEW while keeping `ServiceLocator`/`sync.OnceValue`
+   (which have no legitimate non-DI use) as FAIL. Neither the Python nor TS kit needed this
+   downgrade because their equivalent patterns (`app.state`, `request.app`, `ctx.Value(key)` for
+   Python; `app.locals`, `globalThis.x =` for TS) don't have as common a legitimate-use twin in
+   those ecosystems' idiom.
+4. **Fixture-per-rule isolation set is 15 rules, not all 19** — matches the Python kit's ACTUAL
+   `MECHANICAL_FIXTURES` scope (12 rules: CA-01/03/05/06/09/10/11/12/13/15/16/17), not a
+   19-rule ideal neither reference kit reaches either. The Go kit adds CA-02, CA-07, and CA-14 on
+   top of the Python set (verified each is cleanly isolable — no co-firing with CA-01 — before
+   adding); it omits CA-04 and CA-08 for the SAME reason the Python kit implicitly does: both
+   inherently co-fire with CA-01 (CA-04: `usecases`→`infrastructure` is always also a CA-01 rank
+   violation) or CA-08 (a disallowed-ring settings import is always ALSO an outward-rank import
+   when the importing ring outranks `infrastructure`... and when it does not, e.g. same-ring, it
+   co-fires with CA-07 instead) for any concrete example — there is no shape that triggers ONLY
+   CA-04 or ONLY CA-08 to isolate.
+5. **RP-3's isolation test reuses `fixtures/clean_ok`** rather than a dedicated
+   `rp3_stale_exception/` directory (which the Python/TS kits each have as a separate, but
+   structurally identical, fixture) — a stale exception is a property of the CONFIG passed in, not
+   of the fixture tree, so a dedicated directory would be byte-identical to `clean_ok` and add
+   nothing; noted here as a conscious simplification rather than an oversight.
+6. **RP-4's isolation test constructs its baseline file at test-time** (`t.TempDir()`) for the
+   "still-present violation is suppressed" half, rather than shipping a checked-in baseline file
+   next to a fixture — the entry has to match the FRESH finding's exact `Key()` (path/line-derived
+   symbol), which is more legible computed at test time than hand-maintained in a text file that
+   would silently drift if the fixture's seeded violation ever moved lines.
+
+## Real-code scan (Part B gate)
+
+Scanned (read-only, `--format text`) four real Go services on this machine
+(`~/code/flx-go`, `~/code/flx-file-service`, `~/code/analytic-dashboard/dashboard-service`,
+`~/code/analytic-dashboard/monmanager-service`) — none use this skill's ring names, so all four ran
+in smell-scan mode. `dashboard-service` (266 hand-written files) produced 9 findings, spot-checked
+against source:
+
+- 2× CA-05 (`NewExecuteMCPFunc`/`NewExecuteMCPLiveArtifactFunc` each construct
+  `NewGamePermissionChecker(...)` inline) — true positive, textbook constructor-injection smell.
+- 2× CA-06 + 2× CA-08 (`loadWSJWTPrivateKey`, `pingTrinoSQL`) — true positive, genuine package-level
+  I/O-doing functions with scattered `os.Getenv` reads.
+- 2× CA-09 (`context.WithValue` in `contextkey.go`) — false positive relative to the rule's INTENT
+  (a plain request-scoped value, not a service locator); this is what motivated Divergence #3
+  above. Downgraded to REVIEW, not silenced.
+- 1× CA-17 (`time.NewTicker` in a websocket client's `writePump` goroutine) — borderline: a real
+  scheduling primitive outside any documented driver, but arguably already living in the "right"
+  place for a codebase with no clean-arch ring structure at all; smell-scan mode cannot tell
+  "infra-appropriate timer" from "business-logic timer masquerading as infra" without ring
+  boundaries to compare against. Left as FAIL (a signal worth a human's ten seconds), message text
+  fixed to stop claiming "under usecases/" when the scan is unscoped (a copy-paste artifact from
+  the ring-scoped message, caught during this same spot-check).
+
+FP rate: 0/7 among the true-positive-shaped findings; 2/9 (22%) downgraded to REVIEW as a
+structurally-ambiguous shape rather than silenced or left mis-ranked as FAIL.

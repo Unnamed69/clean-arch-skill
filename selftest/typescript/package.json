@@ -1,0 +1,14 @@
+{
+  "name": "clean-arch-typescript-selftest",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Self-test for templates/typescript/tests/architecture/arch-checks.ts — not copied into projects. Also doubles as the skill's own fallback copy of \"typescript\" that arch-checks.ts's loadTypeScript() resolves to when auditing a repo with no typescript installed.",
+  "scripts": {
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "vitest": "^2.1.5"
+  }
+}

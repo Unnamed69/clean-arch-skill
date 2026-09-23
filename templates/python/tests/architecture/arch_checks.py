@@ -1,0 +1,1524 @@
+#!/usr/bin/env python3
+"""Clean Architecture checks for Python — stdlib only (ast, sys, pathlib, re, argparse, json).
+
+Single source of truth for every mechanical CA-xx tripwire (`references/rules.md` in the
+`clean-arch` skill). Runs standalone (`python3 arch_checks.py --root <repo>`) so it audits ANY
+repo with nothing but a python3 interpreter — no import-linter, no project dependencies installed.
+
+The layer/import-contract check (CA-01 and friends) is implemented here by walking `ast.Import` /
+`ast.ImportFrom` nodes and classifying each imported module by which RING DIRECTORY it lives
+under — it does not use or require `import-linter`.
+
+Registration points (RP-1..RP-6, `references/enforcement-and-hooks.md`) all live in one place:
+the `Config` block right below. Nothing else in this file is a registration point; every check
+discovers code by globbing a ring directory.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import json
+import re
+import sys
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+# =====================================================================================
+# Config — EVERY registration point lives here and nothing else does (RP-1..RP-6).
+# Override any of it with `--config <json>` (same key names) for a repo whose layout differs.
+# =====================================================================================
+
+
+@dataclass
+class Config:
+    # RP-1: the source root and the ring registry. A directory appearing directly under
+    # `src_root` that is not a key's `path` here (and not in `generated_dirs`) fails loudly —
+    # see `check_rp1_ring_registry`.
+    src_root: str = "app"
+    root_package: str = "app"  # dotted import prefix for src_root, e.g. "app" or "src.app"
+    arch_rings: dict[str, dict] = field(
+        default_factory=lambda: {
+            "utils": {"path": "utils", "rank": 0},
+            "domain": {"path": "domain", "rank": 1},
+            "use_cases": {"path": "use_cases", "rank": 2},
+            "interfaces": {"path": "interfaces", "rank": 3},
+            "infrastructure": {"path": "infrastructure", "rank": 3},
+            "bootstrap": {"path": "bootstrap", "rank": 4},
+        }
+    )
+    # rings at the same rank that may never import each other (CA-01).
+    sibling_rings: list[list[str]] = field(default_factory=lambda: [["interfaces", "infrastructure"]])
+
+    # RP-2: per-ring third-party allow-list. Each entry: {"module": "...", "reason": "...", "owner": "..."}.
+    # Empty by default — a new third-party import in a restricted ring is a registration point.
+    thirdparty_allow: dict[str, list[dict]] = field(
+        default_factory=lambda: {
+            "domain": [],
+            "use_cases": [],
+            "utils": [],
+            "interfaces": [
+                {
+                    "module": "fastapi",
+                    "reason": "the web framework interfaces is allowed to speak",
+                    "owner": "template",
+                },
+                {"module": "starlette", "reason": "fastapi's ASGI layer", "owner": "template"},
+                {
+                    "module": "pydantic",
+                    "reason": "request/response models are declarative",
+                    "owner": "template",
+                },
+            ],
+            "infrastructure.repositories": [],
+        }
+    )
+
+    # RP-3: tolerated exceptions. Each entry: {"rule": "CA-05", "path": "app/x.py[:Symbol]",
+    # "reason": "...", "owner": "..."}. A `path` may be a file or "file:symbol"; matching is a
+    # substring match against a finding's "path:symbol" key.
+    arch_exceptions: list[dict] = field(default_factory=list)
+
+    # RP-4: the ratchet baseline file (refactor mode only). Lines are "RULE-ID path[:symbol]",
+    # no line numbers, `#`-comments allowed. Absent file = no ratchet in force (audit reports
+    # every mechanical finding as FAIL).
+    baseline_file: str = "arch-baseline.txt"
+
+    # RP-5: the wiring module CA-15 scans for `await`/`async` and remote-compile calls.
+    wiring_module: str = "app/bootstrap/container_builder.py"
+    bootstrap_dir: str = "bootstrap"
+
+    # RP-6: generated-code directories, exempt from every hand-written-code check, by directory.
+    generated_dirs: list[str] = field(default_factory=list)
+
+    # The one free function CA-06 allow-lists besides utils/ and generated dirs.
+    entrypoint: str = "app/main.py"
+    entrypoint_function: str = "main"
+
+    # Sub-ring paths used by several checks (relative to src_root).
+    ports_dir: str = "use_cases/ports"
+    providers_dir: str = "infrastructure/providers"
+    repositories_dir: str = "infrastructure/repositories"
+
+    # CA-08: the settings module (dotted, relative to root_package) and who may import it.
+    settings_module: str = "app.infrastructure.settings"
+    settings_allowed_rings: list[str] = field(default_factory=lambda: ["bootstrap"])
+    # ring name is combined with a subpath check for infrastructure -> only providers/ may read it
+    settings_allowed_infrastructure_subdir: str = "providers"
+
+    # CA-09: service-locator spellings, zero allow-list by design.
+    service_locator_patterns: list[str] = field(
+        default_factory=lambda: [
+            r"\bapp\.state\b",
+            r"\.state\.container\b",
+            r"\brequest\.app\b",
+            r"\bcontainer\.get\(",
+            r"\bctx\.Value\(",
+            r"\bServiceLocator\b",
+        ]
+    )
+
+    # CA-12/CA-13 scope.
+    contract_owning_rings: list[str] = field(default_factory=lambda: ["domain", "use_cases", "bootstrap"])
+    nullable_collaborator_rings: list[str] = field(
+        default_factory=lambda: ["domain", "use_cases", "bootstrap", "interfaces"]
+    )
+
+    # CA-14: the provider/lifecycle method names the composition root may always call.
+    lifecycle_methods: list[str] = field(default_factory=lambda: ["open", "aclose"])
+
+    # CA-15: remote-compile call names banned under bootstrap/ (attribute-name match). Empty by
+    # default — a project names its own (e.g. "from_glossary").
+    remote_compile_names: list[str] = field(default_factory=list)
+
+    # CA-16: interfaces may not import this module prefix directly.
+    forbidden_from_interfaces: list[str] = field(default_factory=lambda: ["use_cases.ports"])
+
+    # CA-18: only checked when a queries dir is configured — the project has opted in to SQL.
+    queries_dir: str | None = None
+    sql_keyword_pattern: str = r"\b(SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM|CREATE\s+TABLE|WITH)\b"
+
+
+DEFAULT_CONFIG = Config()
+
+# =====================================================================================
+# Finding + context plumbing
+# =====================================================================================
+
+
+@dataclass(frozen=True)
+class Finding:
+    rule_id: str
+    name: str
+    path: str  # POSIX-relative to repo root
+    line: int
+    what: str
+    fix: str
+    symbol: str = ""  # optional stable token for baseline/exception keys, e.g. a class/function name
+
+    @property
+    def key(self) -> str:
+        """`RULE-ID path[:symbol]` — the exact baseline-entry / exception-match shape."""
+        return f"{self.rule_id} {self.path}:{self.symbol}" if self.symbol else f"{self.rule_id} {self.path}"
+
+
+STDLIB = set(sys.stdlib_module_names) | {"__future__"}
+
+
+class Ctx:
+    """Parses every hand-written `*.py` file under `src_root` ONCE and answers the small set of
+    questions every check needs: which ring a path/module belongs to, its parsed AST, its import
+    edges. Generated dirs and `__pycache__` are excluded everywhere."""
+
+    def __init__(self, repo_root: Path, config: Config) -> None:
+        self.repo_root = repo_root
+        self.config = config
+        self.src_root = repo_root / config.src_root
+        self._trees: dict[Path, ast.Module] = {}
+        self._files: list[Path] | None = None
+
+    # ---- discovery ----
+
+    def py_files(self) -> list[Path]:
+        if self._files is None:
+            files = []
+            for path in sorted(self.src_root.rglob("*.py")):
+                rel = path.relative_to(self.src_root).as_posix()
+                if "__pycache__" in rel:
+                    continue
+                if any(rel == d or rel.startswith(d + "/") for d in self.config.generated_dirs):
+                    continue
+                files.append(path)
+            self._files = files
+        return self._files
+
+    def tree(self, path: Path) -> ast.Module:
+        if path not in self._trees:
+            self._trees[path] = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        return self._trees[path]
+
+    def relpath(self, path: Path) -> str:
+        return path.relative_to(self.repo_root).as_posix()
+
+    # ---- ring classification ----
+
+    def ring_of_path(self, path: Path) -> str:
+        rel = path.relative_to(self.src_root).parts
+        if len(rel) <= 1:
+            return "__entrypoint__" if path.as_posix().endswith(self.config.entrypoint) else "__toplevel__"
+        top = rel[0]
+        for ring_name, cfg in self.config.arch_rings.items():
+            if top == cfg["path"].split("/")[0]:
+                return ring_name
+        return "__unregistered__"
+
+    def ring_of_module(self, module: str) -> str | None:
+        """Ring for a DOTTED MODULE STRING, or None when it is not a project import at all."""
+        root = self.config.root_package
+        if module != root and not module.startswith(root + "."):
+            return None
+        rest = module[len(root) :].lstrip(".")
+        if not rest:
+            return "__root__"
+        top = rest.split(".")[0]
+        for ring_name, cfg in self.config.arch_rings.items():
+            if top == cfg["path"].split("/")[0]:
+                return ring_name
+        return "__unregistered__"
+
+    def rank(self, ring: str) -> int | None:
+        cfg = self.config.arch_rings.get(ring)
+        return cfg["rank"] if cfg else None
+
+    def is_sibling_pair(self, a: str, b: str) -> bool:
+        return any({a, b} == set(pair) for pair in self.config.sibling_rings)
+
+    def subpath(self, *parts: str) -> str:
+        return "/".join(parts)
+
+
+# =====================================================================================
+# Import edges (shared by CA-01, CA-02, CA-03, CA-04, CA-07, CA-08, CA-16)
+# =====================================================================================
+
+
+@dataclass(frozen=True)
+class ImportEdge:
+    module: str
+    lineno: int
+    type_only: bool
+
+
+def collect_imports(tree: ast.Module) -> list[ImportEdge]:
+    """Direct imports only (no transitive resolution — matches `exclude_type_checking_imports`
+    plus a direct-edge scan, same shape import-linter's `layers`/`forbidden` contracts check).
+    Relative imports (`from . import x`) are same-package by construction and are skipped."""
+    type_checking_ids: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.If):
+            test = node.test
+            name = test.id if isinstance(test, ast.Name) else getattr(test, "attr", None)
+            if name == "TYPE_CHECKING":
+                for sub in ast.walk(node):
+                    type_checking_ids.add(id(sub))
+
+    edges: list[ImportEdge] = []
+    for node in ast.walk(tree):
+        type_only = id(node) in type_checking_ids
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                edges.append(ImportEdge(alias.name, node.lineno, type_only))
+        elif isinstance(node, ast.ImportFrom):
+            if node.level and node.level > 0:
+                continue
+            if node.module:
+                edges.append(ImportEdge(node.module, node.lineno, type_only))
+    return edges
+
+
+def is_stdlib(module: str) -> bool:
+    return module.split(".")[0] in STDLIB
+
+
+# =====================================================================================
+# CA-01 dependency-rule
+# =====================================================================================
+
+
+def check_ca_01(ctx: Ctx) -> list[Finding]:
+    findings = []
+    for path in ctx.py_files():
+        src_ring = ctx.ring_of_path(path)
+        if ctx.rank(src_ring) is None:
+            continue
+        for edge in collect_imports(ctx.tree(path)):
+            if edge.type_only:
+                continue
+            tgt_ring = ctx.ring_of_module(edge.module)
+            if tgt_ring is None or ctx.rank(tgt_ring) is None or tgt_ring == src_ring:
+                continue
+            if ctx.is_sibling_pair(src_ring, tgt_ring):
+                what = (
+                    f"imports `{edge.module}` — {src_ring} and {tgt_ring} are siblings, "
+                    "neither may import the other"
+                )
+            elif ctx.rank(tgt_ring) > ctx.rank(src_ring):
+                what = (
+                    f"imports `{edge.module}` — {src_ring} (ring {ctx.rank(src_ring)}) may not "
+                    f"import outer ring {tgt_ring} (ring {ctx.rank(tgt_ring)})"
+                )
+            else:
+                continue
+            findings.append(
+                Finding(
+                    "CA-01",
+                    "dependency-rule",
+                    ctx.relpath(path),
+                    edge.lineno,
+                    what,
+                    "declare a port in use_cases/ports/ from the call site's needs, implement it "
+                    "in infrastructure/repositories/, inject it (CA-04/CA-05)",
+                    symbol=path.stem,
+                )
+            )
+    return findings
+
+
+# =====================================================================================
+# CA-02 framework-free-core
+# =====================================================================================
+
+
+def check_ca_02(ctx: Ctx) -> list[Finding]:
+    findings = []
+    for path in ctx.py_files():
+        ring = ctx.ring_of_path(path)
+        if ring not in ("domain", "use_cases"):
+            continue
+        allow = {e["module"] for e in ctx.config.thirdparty_allow.get(ring, [])}
+        for edge in collect_imports(ctx.tree(path)):
+            if edge.type_only or ctx.ring_of_module(edge.module) is not None:
+                continue
+            top = edge.module.split(".")[0]
+            if is_stdlib(top) or top in allow:
+                continue
+            findings.append(
+                Finding(
+                    "CA-02",
+                    "framework-free-core",
+                    ctx.relpath(path),
+                    edge.lineno,
+                    f"{ring} imports third-party `{top}`",
+                    f"translate at the adapter, or add `{top}` to the {ring} allow-list with a reason (RP-2)",
+                    symbol=path.stem,
+                )
+            )
+    return findings
+
+
+# =====================================================================================
+# CA-03 utils-at-the-bottom
+# =====================================================================================
+
+
+def check_ca_03(ctx: Ctx) -> list[Finding]:
+    findings = []
+    for path in ctx.py_files():
+        if ctx.ring_of_path(path) != "utils":
+            continue
+        for edge in collect_imports(ctx.tree(path)):
+            if edge.type_only:
+                continue
+            top = edge.module.split(".")[0]
+            if is_stdlib(top):
+                continue
+            findings.append(
+                Finding(
+                    "CA-03",
+                    "utils-at-the-bottom",
+                    ctx.relpath(path),
+                    edge.lineno,
+                    f"utils imports `{edge.module}`",
+                    "move this helper's dependency out, or move the helper out of utils/ if it needs "
+                    "a project type",
+                    symbol=path.stem,
+                )
+            )
+    return findings
+
+
+# =====================================================================================
+# CA-04 ports-owned-inward (mechanical subset: use_cases never imports infrastructure directly)
+# =====================================================================================
+
+
+def check_ca_04(ctx: Ctx) -> list[Finding]:
+    findings = []
+    for path in ctx.py_files():
+        if ctx.ring_of_path(path) != "use_cases":
+            continue
+        for edge in collect_imports(ctx.tree(path)):
+            if edge.type_only:
+                continue
+            if ctx.ring_of_module(edge.module) == "infrastructure":
+                findings.append(
+                    Finding(
+                        "CA-04",
+                        "ports-owned-inward",
+                        ctx.relpath(path),
+                        edge.lineno,
+                        f"use_cases imports infrastructure module `{edge.module}` directly",
+                        "declare/extend a port in use_cases/ports/ and depend on that instead",
+                        symbol=path.stem,
+                    )
+                )
+    return findings
+
+
+# =====================================================================================
+# CA-05 constructor-injection
+# =====================================================================================
+
+_DECLARATIVE_ROOTS = frozenset(
+    {"BaseModel", "BaseSettings", "Protocol", "Exception", "RuntimeError", "ValueError"}
+)
+
+
+def _is_dataclass_decorated(cls: ast.ClassDef) -> bool:
+    for dec in cls.decorator_list:
+        target = dec.func if isinstance(dec, ast.Call) else dec
+        if isinstance(target, ast.Name) and target.id == "dataclass":
+            return True
+        if isinstance(target, ast.Attribute) and target.attr == "dataclass":
+            return True
+    return False
+
+
+def _base_names(cls: ast.ClassDef) -> list[str]:
+    names = []
+    for base in cls.bases:
+        if isinstance(base, ast.Name):
+            names.append(base.id)
+        elif isinstance(base, ast.Attribute):
+            names.append(base.attr)
+    return names
+
+
+def _has_init(cls: ast.ClassDef) -> bool:
+    return any(isinstance(m, ast.FunctionDef) and m.name == "__init__" for m in cls.body)
+
+
+def _is_allow_listed_root(name: str) -> bool:
+    return name in _DECLARATIVE_ROOTS or name.endswith("Error")
+
+
+def check_ca_05(ctx: Ctx) -> list[Finding]:
+    bases_by_name: dict[str, list[str]] = {}
+    classes: list[tuple[Path, ast.ClassDef]] = []
+    for path in ctx.py_files():
+        for node in ast.walk(ctx.tree(path)):
+            if isinstance(node, ast.ClassDef):
+                bases_by_name[node.name] = _base_names(node)
+                classes.append((path, node))
+
+    def inherits_allow_listed(name: str, seen: set[str]) -> bool:
+        if name in seen:
+            return False
+        seen.add(name)
+        if _is_allow_listed_root(name):
+            return True
+        return any(inherits_allow_listed(b, seen) for b in bases_by_name.get(name, ()))
+
+    findings = []
+    for path, cls in classes:
+        if _has_init(cls) or _is_dataclass_decorated(cls):
+            continue
+        if any(inherits_allow_listed(b, set()) for b in _base_names(cls)):
+            continue
+        findings.append(
+            Finding(
+                "CA-05",
+                "constructor-injection",
+                ctx.relpath(path),
+                cls.lineno,
+                f"class `{cls.name}` has no constructor and is not declarative",
+                "add every collaborator as an __init__ parameter, or mark it declarative "
+                "(dataclass/Protocol/exception)",
+                symbol=cls.name,
+            )
+        )
+    return findings
+
+
+# =====================================================================================
+# CA-06 no-free-functions
+# =====================================================================================
+
+
+def check_ca_06(ctx: Ctx) -> list[Finding]:
+    findings = []
+    for path in ctx.py_files():
+        ring = ctx.ring_of_path(path)
+        if ring == "utils":
+            continue
+        is_entrypoint = path.as_posix().endswith(ctx.config.entrypoint)
+        for node in ctx.tree(path).body:
+            if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                continue
+            if is_entrypoint and node.name == ctx.config.entrypoint_function:
+                continue
+            findings.append(
+                Finding(
+                    "CA-06",
+                    "no-free-functions",
+                    ctx.relpath(path),
+                    node.lineno,
+                    f"module-level function `{node.name}`",
+                    "fold into the owning class as a method, or move pure logic to utils/<category>",
+                    symbol=node.name,
+                )
+            )
+    return findings
+
+
+# =====================================================================================
+# CA-07 providers-and-repositories
+# =====================================================================================
+
+
+def check_ca_07(ctx: Ctx) -> list[Finding]:
+    findings = []
+    providers_prefix = ctx.config.providers_dir + "/"
+    repositories_prefix = ctx.config.repositories_dir + "/"
+    repo_module_prefix = ctx.config.root_package + "." + ctx.config.repositories_dir.replace("/", ".")
+    allow = {e["module"] for e in ctx.config.thirdparty_allow.get("infrastructure.repositories", [])}
+
+    for path in ctx.py_files():
+        rel = path.relative_to(ctx.src_root).as_posix()
+        if rel.startswith(providers_prefix):
+            for edge in collect_imports(ctx.tree(path)):
+                if edge.type_only:
+                    continue
+                if edge.module == repo_module_prefix.rstrip(".") or edge.module.startswith(
+                    repo_module_prefix
+                ):
+                    findings.append(
+                        Finding(
+                            "CA-07",
+                            "providers-and-repositories",
+                            ctx.relpath(path),
+                            edge.lineno,
+                            f"a provider imports a repository (`{edge.module}`)",
+                            "repositories sit on providers, never the reverse — invert the dependency",
+                            symbol=path.stem,
+                        )
+                    )
+        elif rel.startswith(repositories_prefix):
+            for edge in collect_imports(ctx.tree(path)):
+                if edge.type_only or ctx.ring_of_module(edge.module) is not None:
+                    continue
+                top = edge.module.split(".")[0]
+                if is_stdlib(top) or top in allow:
+                    continue
+                findings.append(
+                    Finding(
+                        "CA-07",
+                        "providers-and-repositories",
+                        ctx.relpath(path),
+                        edge.lineno,
+                        f"repository imports third-party `{top}` directly",
+                        f"move `{top}` behind a provider, or add it to the repositories allow-list (RP-2)",
+                        symbol=path.stem,
+                    )
+                )
+
+    # The rule's Fix text covers BOTH repositories and interfaces ("repositories and interfaces
+    # allowed only stdlib + project + allow-list"). interfaces' own allow-list is a SEPARATE key
+    # (`thirdparty_allow["interfaces"]`, distinct from CA-02's domain/use_cases lists) so a web
+    # framework can be allow-listed for interfaces without opening domain/use_cases to it too.
+    interfaces_allow = {e["module"] for e in ctx.config.thirdparty_allow.get("interfaces", [])}
+    for path in ctx.py_files():
+        if ctx.ring_of_path(path) != "interfaces":
+            continue
+        for edge in collect_imports(ctx.tree(path)):
+            if edge.type_only or ctx.ring_of_module(edge.module) is not None:
+                continue
+            top = edge.module.split(".")[0]
+            if is_stdlib(top) or top in interfaces_allow:
+                continue
+            findings.append(
+                Finding(
+                    "CA-07",
+                    "providers-and-repositories",
+                    ctx.relpath(path),
+                    edge.lineno,
+                    f"interfaces imports third-party `{top}` directly",
+                    "add it to the interfaces allow-list with a reason (RP-2), or move it behind a port",
+                    symbol=path.stem,
+                )
+            )
+    return findings
+
+
+# =====================================================================================
+# CA-08 config-as-values
+# =====================================================================================
+
+
+def check_ca_08(ctx: Ctx) -> list[Finding]:
+    findings = []
+    settings_mod = ctx.config.settings_module
+    settings_file = ctx.repo_root / (settings_mod.replace(".", "/") + ".py")
+    for path in ctx.py_files():
+        if path == settings_file:
+            continue
+        ring = ctx.ring_of_path(path)
+        rel = path.relative_to(ctx.src_root).as_posix()
+        allowed = (
+            ring == "__entrypoint__"
+            or ring in ctx.config.settings_allowed_rings
+            or (ring == "infrastructure" and rel.startswith(ctx.config.providers_dir + "/"))
+        )
+        if allowed:
+            continue
+        for edge in collect_imports(ctx.tree(path)):
+            if edge.type_only:
+                continue
+            if edge.module == settings_mod or edge.module.startswith(settings_mod + "."):
+                findings.append(
+                    Finding(
+                        "CA-08",
+                        "config-as-values",
+                        ctx.relpath(path),
+                        edge.lineno,
+                        f"imports the settings module `{edge.module}` outside providers/bootstrap/main",
+                        "pass an immutable config record from use_cases/config instead",
+                        symbol=path.stem,
+                    )
+                )
+    return findings
+
+
+# =====================================================================================
+# CA-09 no-service-locator
+# =====================================================================================
+
+
+def check_ca_09(ctx: Ctx) -> list[Finding]:
+    patterns = [re.compile(p) for p in ctx.config.service_locator_patterns]
+    findings = []
+    for path in ctx.py_files():
+        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+            for pattern in patterns:
+                if pattern.search(line):
+                    findings.append(
+                        Finding(
+                            "CA-09",
+                            "no-service-locator",
+                            ctx.relpath(path),
+                            lineno,
+                            f"service-locator shape: {line.strip()}",
+                            "build the component with its collaborators through the constructor instead",
+                            symbol=path.stem,
+                        )
+                    )
+    return findings
+
+
+# =====================================================================================
+# CA-10 fail-loud-boot
+# =====================================================================================
+
+_IMPORT_GUARD = re.compile(r"^\s*except\s+ImportError\b")
+
+
+def check_ca_10(ctx: Ctx) -> list[Finding]:
+    findings = []
+    for path in ctx.py_files():
+        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+            if _IMPORT_GUARD.match(line):
+                findings.append(
+                    Finding(
+                        "CA-10",
+                        "fail-loud-boot",
+                        ctx.relpath(path),
+                        lineno,
+                        line.strip(),
+                        "delete the guard in the same change that lands the module",
+                        symbol=path.stem,
+                    )
+                )
+    return findings
+
+
+# =====================================================================================
+# CA-11 named-port-shapes
+# =====================================================================================
+
+
+def _tuple_annotations(node: ast.AST) -> bool:
+    return any(
+        isinstance(sub, ast.Subscript) and isinstance(sub.value, ast.Name) and sub.value.id == "tuple"
+        for sub in ast.walk(node)
+    )
+
+
+def check_ca_11(ctx: Ctx) -> list[Finding]:
+    ports_path = ctx.src_root / ctx.config.ports_dir
+    findings = []
+    if not ports_path.is_dir():
+        return findings
+    for path in sorted(ports_path.rglob("*.py")):
+        if path.name == "__init__.py":
+            continue
+        for cls in ctx.tree(path).body:
+            if not isinstance(cls, ast.ClassDef):
+                continue
+            if not any(isinstance(b, ast.Name) and b.id == "Protocol" for b in cls.bases):
+                continue
+            for method in cls.body:
+                if not isinstance(method, ast.FunctionDef | ast.AsyncFunctionDef):
+                    continue
+                args = method.args
+                annotations = [
+                    method.returns,
+                    *(a.annotation for a in [*args.posonlyargs, *args.args, *args.kwonlyargs]),
+                ]
+                if any(a is not None and _tuple_annotations(a) for a in annotations):
+                    findings.append(
+                        Finding(
+                            "CA-11",
+                            "named-port-shapes",
+                            ctx.relpath(path),
+                            method.lineno,
+                            f"{cls.name}.{method.name} takes or returns a bare tuple",
+                            "name the shape as a frozen dataclass beside the port",
+                            symbol=f"{cls.name}.{method.name}",
+                        )
+                    )
+    return findings
+
+
+# =====================================================================================
+# CA-12 read-ports-directly
+# =====================================================================================
+
+
+def check_ca_12(ctx: Ctx) -> list[Finding]:
+    findings = []
+    for path in ctx.py_files():
+        if ctx.ring_of_path(path) not in ctx.config.contract_owning_rings:
+            continue
+        for node in ast.walk(ctx.tree(path)):
+            if not isinstance(node, ast.Call) or len(node.args) != 3:
+                continue
+            if not (isinstance(node.func, ast.Name) and node.func.id == "getattr"):
+                continue
+            name_arg = node.args[1]
+            if isinstance(name_arg, ast.Constant) and isinstance(name_arg.value, str):
+                findings.append(
+                    Finding(
+                        "CA-12",
+                        "read-ports-directly",
+                        ctx.relpath(path),
+                        node.lineno,
+                        f"getattr(..., {name_arg.value!r}, ...)",
+                        "declare the member on the port and read it directly",
+                        symbol=path.stem,
+                    )
+                )
+    return findings
+
+
+# =====================================================================================
+# CA-13 null-object-not-null
+# =====================================================================================
+
+
+def _is_nullable(annotation: ast.AST) -> bool:
+    for node in ast.walk(annotation):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+            if any(isinstance(side, ast.Constant) and side.value is None for side in (node.left, node.right)):
+                return True
+        if isinstance(node, ast.Subscript):
+            target = node.value
+            if isinstance(target, ast.Name) and target.id == "Optional":
+                return True
+            if isinstance(target, ast.Attribute) and target.attr == "Optional":
+                return True
+    return False
+
+
+def check_ca_13(ctx: Ctx) -> list[Finding]:
+    findings = []
+    for path in ctx.py_files():
+        if ctx.ring_of_path(path) not in ctx.config.nullable_collaborator_rings:
+            continue
+        for cls in ast.walk(ctx.tree(path)):
+            if not isinstance(cls, ast.ClassDef):
+                continue
+            for member in cls.body:
+                if not isinstance(member, ast.FunctionDef) or member.name != "__init__":
+                    continue
+                args = member.args
+                for arg in [*args.posonlyargs, *args.args, *args.kwonlyargs]:
+                    if arg.annotation is not None and _is_nullable(arg.annotation):
+                        findings.append(
+                            Finding(
+                                "CA-13",
+                                "null-object-not-null",
+                                ctx.relpath(path),
+                                member.lineno,
+                                f"{cls.name}.__init__({arg.arg}: {ast.unparse(arg.annotation)})",
+                                "ship a Null Object beside the port; read the switch once in the "
+                                "composition root",
+                                symbol=f"{cls.name}.__init__",
+                            )
+                        )
+    return findings
+
+
+# =====================================================================================
+# CA-14 probe-through-ports
+# =====================================================================================
+
+
+def _port_declared_names(path: Path) -> set[str]:
+    names: set[str] = set()
+    for cls in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if not isinstance(cls, ast.ClassDef):
+            continue
+        is_protocol = any(isinstance(b, ast.Name) and b.id == "Protocol" for b in cls.bases)
+        for member in cls.body:
+            if isinstance(member, ast.FunctionDef | ast.AsyncFunctionDef) and not member.name.startswith("_"):
+                names.add(member.name)
+            elif is_protocol and isinstance(member, ast.AnnAssign):
+                target = member.target
+                if isinstance(target, ast.Name) and not target.id.startswith("_"):
+                    names.add(target.id)
+    return names
+
+
+def _provider_work_methods(ctx: Ctx) -> set[str]:
+    providers_path = ctx.src_root / ctx.config.providers_dir
+    providers: set[str] = set()
+    if providers_path.is_dir():
+        for path in sorted(providers_path.rglob("*.py")):
+            for cls in ast.walk(ctx.tree(path)):
+                if isinstance(cls, ast.ClassDef) and cls.name.endswith("Provider"):
+                    for member in cls.body:
+                        if isinstance(
+                            member, ast.FunctionDef | ast.AsyncFunctionDef
+                        ) and not member.name.startswith("_"):
+                            providers.add(member.name)
+    ports_path = ctx.src_root / ctx.config.ports_dir
+    ports: set[str] = set()
+    if ports_path.is_dir():
+        for path in sorted(ports_path.rglob("*.py")):
+            ports |= _port_declared_names(path)
+    return providers - ports - set(ctx.config.lifecycle_methods)
+
+
+def check_ca_14(ctx: Ctx) -> list[Finding]:
+    guarded = _provider_work_methods(ctx)
+    if not guarded:
+        return []
+    bootstrap_path = ctx.src_root / ctx.config.bootstrap_dir
+    findings = []
+    for path in sorted(bootstrap_path.rglob("*.py")) if bootstrap_path.is_dir() else []:
+        for node in ast.walk(ctx.tree(path)):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr in guarded
+            ):
+                findings.append(
+                    Finding(
+                        "CA-14",
+                        "probe-through-ports",
+                        ctx.relpath(path),
+                        node.lineno,
+                        f".{node.func.attr}() called past its port",
+                        "ask the port the use cases ask, or add the question to it",
+                        symbol=f"{path.stem}.{node.func.attr}",
+                    )
+                )
+    return findings
+
+
+# =====================================================================================
+# CA-15 composition-root-wires
+# =====================================================================================
+
+
+def check_ca_15(ctx: Ctx) -> list[Finding]:
+    findings = []
+    wiring_path = ctx.repo_root / ctx.config.wiring_module
+    if wiring_path.is_file():
+        lines = wiring_path.read_text(encoding="utf-8").splitlines()
+        for node in ast.walk(ctx.tree(wiring_path)):
+            if isinstance(node, ast.Await | ast.AsyncFunctionDef):
+                findings.append(
+                    Finding(
+                        "CA-15",
+                        "composition-root-wires",
+                        ctx.relpath(wiring_path),
+                        node.lineno,
+                        lines[node.lineno - 1].strip(),
+                        "move the await to Container.start(); wire() constructs only",
+                        symbol="wire",
+                    )
+                )
+    if ctx.config.remote_compile_names:
+        bootstrap_path = ctx.src_root / ctx.config.bootstrap_dir
+        for path in sorted(bootstrap_path.rglob("*.py")) if bootstrap_path.is_dir() else []:
+            for node in ast.walk(ctx.tree(path)):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                    if node.func.attr in ctx.config.remote_compile_names:
+                        findings.append(
+                            Finding(
+                                "CA-15",
+                                "composition-root-wires",
+                                ctx.relpath(path),
+                                node.lineno,
+                                f"{ast.unparse(node.func)}(...) compiles a remote document during wiring",
+                                "put it behind a port that can be asked again (with a TTL)",
+                                symbol=path.stem,
+                            )
+                        )
+    return findings
+
+
+# =====================================================================================
+# CA-16 handlers-take-interactors
+# =====================================================================================
+
+
+def check_ca_16(ctx: Ctx) -> list[Finding]:
+    findings = []
+    forbidden = [ctx.config.root_package + "." + m for m in ctx.config.forbidden_from_interfaces]
+    for path in ctx.py_files():
+        if ctx.ring_of_path(path) != "interfaces":
+            continue
+        for edge in collect_imports(ctx.tree(path)):
+            if edge.type_only:
+                continue
+            if any(edge.module == m or edge.module.startswith(m + ".") for m in forbidden):
+                findings.append(
+                    Finding(
+                        "CA-16",
+                        "handlers-take-interactors",
+                        ctx.relpath(path),
+                        edge.lineno,
+                        f"interfaces imports `{edge.module}` directly",
+                        "depend on the interactor; add the missing use case if the port answer "
+                        "isn't there yet",
+                        symbol=path.stem,
+                    )
+                )
+    return findings
+
+
+# =====================================================================================
+# CA-17 drivers-outside-use-cases
+# =====================================================================================
+
+
+class _OwnBreakFinder(ast.NodeVisitor):
+    """Whether a `while True:` has a `break` reachable at ITS OWN level — i.e. a bounded parse
+    loop (`while True: ...; if done: break`), not an unbounded scheduler. Overriding the nested
+    loop/function visitors as no-ops (rather than calling `generic_visit`) is what stops a break
+    belonging to an INNER loop from being counted as this one's exit."""
+
+    def __init__(self) -> None:
+        self.found = False
+
+    def visit_Break(self, node: ast.Break) -> None:
+        self.found = True
+
+    def visit_While(self, node: ast.While) -> None:
+        pass
+
+    def visit_For(self, node: ast.For) -> None:
+        pass
+
+    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
+        pass
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        pass
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        pass
+
+
+def _is_unbounded_while_true(node: ast.While) -> bool:
+    if not (isinstance(node.test, ast.Constant) and node.test.value is True):
+        return False
+    finder = _OwnBreakFinder()
+    for stmt in node.body:
+        finder.visit(stmt)
+    return not finder.found
+
+
+def check_ca_17(ctx: Ctx) -> list[Finding]:
+    findings = []
+    for path in ctx.py_files():
+        if ctx.ring_of_path(path) != "use_cases":
+            continue
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for node in ast.walk(ctx.tree(path)):
+            if isinstance(node, ast.While) and _is_unbounded_while_true(node):
+                findings.append(
+                    Finding(
+                        "CA-17",
+                        "drivers-outside-use-cases",
+                        ctx.relpath(path),
+                        node.lineno,
+                        lines[node.lineno - 1].strip(),
+                        "move the loop to a *Driver in infrastructure/ that calls the interactor inward",
+                        symbol=path.stem,
+                    )
+                )
+    return findings
+
+
+# =====================================================================================
+# CA-18 queries-outside-code (recommended — only when the project has opted in with a queries dir)
+# =====================================================================================
+
+
+def _looks_like_sql(value: str, pattern: re.Pattern[str]) -> bool:
+    """ANCHORED at the start of the stripped string, not a search anywhere in it, AND multi-word.
+
+    A real query constant looks like `\"\"\"SELECT ... FROM ...\"\"\"` — the keyword IS the first
+    word, followed by more of the statement. Searching anywhere would also match a long docstring
+    that merely happens to contain the common English word "with" or "update" in prose (the old
+    chat-v2 tree's module docstrings hit that, always reported at the docstring's own start line).
+    Anchoring alone still false-positives on a BARE single-word literal that happens to equal a
+    keyword and is not SQL at all — `frozenset({"index", "create", "update", "delete"})`, an
+    OpenSearch bulk-action vocabulary, or a stopword set containing the literal string "with" — so
+    a match additionally requires more than one word."""
+    stripped = value.lstrip()
+    return bool(pattern.match(stripped)) and len(stripped.split()) > 1
+
+
+def check_ca_18(ctx: Ctx) -> list[Finding] | None:
+    if not ctx.config.queries_dir:
+        return None  # not adopted; audit reports this rule n/a, never FAIL
+    pattern = re.compile(ctx.config.sql_keyword_pattern, re.IGNORECASE)
+    findings = []
+    for path in ctx.py_files():
+        rel = path.relative_to(ctx.src_root).as_posix()
+        if rel.startswith(ctx.config.queries_dir.rstrip("/") + "/"):
+            continue
+        for node in ast.walk(ctx.tree(path)):
+            if (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and _looks_like_sql(node.value, pattern)
+            ):
+                findings.append(
+                    Finding(
+                        "CA-18",
+                        "queries-outside-code",
+                        ctx.relpath(path),
+                        node.lineno,
+                        "SQL keyword in a string literal",
+                        f"move the statement into {ctx.config.queries_dir} and call the generated method",
+                        symbol=path.stem,
+                    )
+                )
+    return findings
+
+
+# =====================================================================================
+# RP-1: ring registry meta-checks
+# =====================================================================================
+
+
+def check_rp1_ring_registry(ctx: Ctx) -> list[Finding]:
+    findings = []
+    registered = {cfg["path"].split("/")[0] for cfg in ctx.config.arch_rings.values()}
+    generated_tops = {d.split("/")[0] for d in ctx.config.generated_dirs}
+    if ctx.src_root.is_dir():
+        for entry in sorted(ctx.src_root.iterdir()):
+            if not entry.is_dir() or entry.name == "__pycache__":
+                continue
+            if entry.name in registered or entry.name in generated_tops:
+                continue
+            findings.append(
+                Finding(
+                    "RP-1",
+                    "ring-registry",
+                    ctx.relpath(entry),
+                    0,
+                    f"unknown package '{entry.name}' under {ctx.config.src_root}",
+                    "register it as a ring in arch_checks.py's Config.arch_rings, or add it to "
+                    "generated_dirs (RP-1)",
+                    symbol=entry.name,
+                )
+            )
+    for ring_name, cfg in ctx.config.arch_rings.items():
+        ring_dir = ctx.src_root / cfg["path"]
+        matched = list(ring_dir.rglob("*.py")) if ring_dir.is_dir() else []
+        if not matched:
+            findings.append(
+                Finding(
+                    "RP-1",
+                    "ring-registry",
+                    ctx.relpath(ring_dir),
+                    0,
+                    f"ring '{ring_name}' matched no files",
+                    "a moved or renamed ring must not pass empty — update Config.arch_rings (RP-1)",
+                    symbol=ring_name,
+                )
+            )
+    return findings
+
+
+def check_rp5_wiring_module(ctx: Ctx) -> list[Finding]:
+    wiring_path = ctx.repo_root / ctx.config.wiring_module
+    if wiring_path.is_file():
+        return []
+    return [
+        Finding(
+            "RP-5",
+            "wiring-module",
+            ctx.config.wiring_module,
+            0,
+            f"wiring module not found at {ctx.config.wiring_module}",
+            "update Config.wiring_module (RP-5)",
+            symbol="wiring_module",
+        )
+    ]
+
+
+# =====================================================================================
+# Rule registry — the §Checks table `lang/python.md` documents.
+# =====================================================================================
+
+MECHANICAL_CHECKS = {
+    "CA-01": check_ca_01,
+    "CA-02": check_ca_02,
+    "CA-03": check_ca_03,
+    "CA-04": check_ca_04,
+    "CA-05": check_ca_05,
+    "CA-06": check_ca_06,
+    "CA-07": check_ca_07,
+    "CA-08": check_ca_08,
+    "CA-09": check_ca_09,
+    "CA-10": check_ca_10,
+    "CA-11": check_ca_11,
+    "CA-12": check_ca_12,
+    "CA-13": check_ca_13,
+    "CA-14": check_ca_14,
+    "CA-15": check_ca_15,
+    "CA-16": check_ca_16,
+    "CA-17": check_ca_17,
+    "CA-18": check_ca_18,  # returns None (n/a) when not adopted
+}
+
+SEVERITY = {
+    "CA-01": "S1",
+    "CA-02": "S3",
+    "CA-03": "S3",
+    "CA-04": "S1",
+    "CA-05": "S3",
+    "CA-06": "S3",
+    "CA-07": "S1",
+    "CA-08": "S2",
+    "CA-09": "S1",
+    "CA-10": "S2",
+    "CA-11": "S2",
+    "CA-12": "S2",
+    "CA-13": "S2",
+    "CA-14": "S2",
+    "CA-15": "S1",
+    "CA-16": "S1",
+    "CA-17": "S3",
+    "CA-18": "S4",
+    "CA-19": "S4",
+    "RP-1": "S1",
+    "RP-3": "S1",
+    "RP-4": "S1",
+    "RP-5": "S1",
+}
+
+# =====================================================================================
+# Unlayered mode — no ring directories at all: run a smell scan instead (SKILL.md §audit,
+# `references/refactor-playbook.md` step 1).
+# =====================================================================================
+
+
+def _has_any_ring(ctx: Ctx) -> bool:
+    """Layered only when >=2 ring top dirs are present, or exactly 1 is present AND the wiring
+    module already exists on disk. A lone `app/utils/` (plus unrelated dirs) must NOT count as
+    layered — that produced spurious RP-1 findings on vibe-coded repos. Mirrors the TS kit's
+    `hasAnyRing` (`templates/typescript/tests/architecture/arch-checks.ts`)."""
+    if not ctx.src_root.is_dir():
+        return False
+    tops = {p.name for p in ctx.src_root.iterdir() if p.is_dir()}
+    ring_tops = {cfg["path"].split("/")[0] for cfg in ctx.config.arch_rings.values()}
+    matched = tops & ring_tops
+    if len(matched) >= 2:
+        return True
+    if len(matched) == 1 and (ctx.repo_root / ctx.config.wiring_module).is_file():
+        return True
+    return False
+
+
+_IO_HINTS = re.compile(
+    r"\b(open\(|requests\.|httpx\.|socket\.|urlopen|\.execute\(|\.cursor\(|\.connect\(|"
+    r"session\.|client\.|os\.environ|os\.getenv)\b"
+)
+_GETATTR3 = None  # reuses check_ca_12's shape, generic scan below
+
+
+def _smell_scan(ctx: Ctx) -> list[Finding]:
+    findings: list[Finding] = []
+
+    # service locator (CA-09 shape)
+    findings += [replace(f, rule_id="CA-09") for f in check_ca_09(ctx)]
+
+    # import guards (CA-10 shape)
+    findings += [replace(f, rule_id="CA-10") for f in check_ca_10(ctx)]
+
+    # getattr(x, "literal", default) anywhere (CA-12 shape, unscoped)
+    for path in ctx.py_files():
+        for node in ast.walk(ctx.tree(path)):
+            if not isinstance(node, ast.Call) or len(node.args) != 3:
+                continue
+            if not (isinstance(node.func, ast.Name) and node.func.id == "getattr"):
+                continue
+            name_arg = node.args[1]
+            if isinstance(name_arg, ast.Constant) and isinstance(name_arg.value, str):
+                findings.append(
+                    Finding(
+                        "CA-12",
+                        "read-ports-directly",
+                        ctx.relpath(path),
+                        node.lineno,
+                        f"getattr(..., {name_arg.value!r}, ...)",
+                        "name the member on the interface you own and read it directly",
+                        symbol=path.stem,
+                    )
+                )
+
+    # SQL string literals anywhere (CA-18 shape, unscoped)
+    sql_pattern = re.compile(ctx.config.sql_keyword_pattern, re.IGNORECASE)
+    for path in ctx.py_files():
+        for node in ast.walk(ctx.tree(path)):
+            if (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and _looks_like_sql(node.value, sql_pattern)
+            ):
+                findings.append(
+                    Finding(
+                        "CA-18",
+                        "queries-outside-code",
+                        ctx.relpath(path),
+                        node.lineno,
+                        "SQL keyword in a string literal",
+                        "move to a named query file, generate typed code",
+                        symbol=path.stem,
+                    )
+                )
+
+    # while True outside an obvious entry point (CA-17 shape, unscoped)
+    for path in ctx.py_files():
+        if path.name in ("main.py", "__main__.py"):
+            continue
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for node in ast.walk(ctx.tree(path)):
+            if isinstance(node, ast.While) and _is_unbounded_while_true(node):
+                findings.append(
+                    Finding(
+                        "CA-17",
+                        "drivers-outside-use-cases",
+                        ctx.relpath(path),
+                        node.lineno,
+                        lines[node.lineno - 1].strip(),
+                        "put the loop behind a driver class that calls the logic inward",
+                        symbol=path.stem,
+                    )
+                )
+
+    # module-level functions that look like they do I/O (CA-06 shape, unscoped, heuristic)
+    for path in ctx.py_files():
+        source = path.read_text(encoding="utf-8")
+        for node in ctx.tree(path).body:
+            if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                continue
+            body_src = ast.get_source_segment(source, node) or ""
+            if _IO_HINTS.search(body_src):
+                findings.append(
+                    Finding(
+                        "CA-06",
+                        "no-free-functions",
+                        ctx.relpath(path),
+                        node.lineno,
+                        f"module-level function `{node.name}` appears to do I/O",
+                        "fold into a class as a method; the class's constructor takes its collaborators",
+                        symbol=node.name,
+                    )
+                )
+
+    # constructors instantiating collaborators (CA-05 shape, heuristic)
+    for path in ctx.py_files():
+        for cls in ast.walk(ctx.tree(path)):
+            if not isinstance(cls, ast.ClassDef):
+                continue
+            for member in cls.body:
+                if not isinstance(member, ast.FunctionDef) or member.name != "__init__":
+                    continue
+                for call in ast.walk(member):
+                    if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
+                        continue
+                    fname = call.func.id
+                    if fname[:1].isupper() and fname not in {"TypeError", "ValueError", "RuntimeError"}:
+                        findings.append(
+                            Finding(
+                                "CA-05",
+                                "constructor-injection",
+                                ctx.relpath(path),
+                                call.lineno,
+                                f"{cls.name}.__init__ constructs {fname}(...) itself",
+                                "take it as a constructor parameter; build it at the composition root",
+                                symbol=f"{cls.name}.__init__",
+                            )
+                        )
+
+    # os.environ / os.getenv reads scattered outside a single config module (CA-08 shape).
+    # AST, not a line grep: a grep also matches the words inside a comment or docstring that
+    # merely DESCRIBES an env read a line below it, which is a real false positive this fixture
+    # class of bug produces (see the old chat-v2 tree's app/config.py:99, a docstring).
+    for path in ctx.py_files():
+        for node in ast.walk(ctx.tree(path)):
+            hit = (
+                isinstance(node, ast.Attribute)
+                and node.attr == "environ"
+                and isinstance(node.value, ast.Name)
+                and node.value.id == "os"
+            ) or (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "getenv"
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "os"
+            )
+            if hit:
+                findings.append(
+                    Finding(
+                        "CA-08",
+                        "config-as-values",
+                        ctx.relpath(path),
+                        node.lineno,
+                        ast.unparse(node),
+                        "consolidate env reads into one settings module read at the entry point",
+                        symbol=path.stem,
+                    )
+                )
+
+    return dedupe_findings(findings)
+
+
+# =====================================================================================
+# Orchestration: RP-3 exceptions, RP-4 baseline ratchet, report, CLI
+# =====================================================================================
+
+
+def dedupe_findings(findings: list[Finding]) -> list[Finding]:
+    """Collapse findings that are the same (rule_id, path, line, what) — e.g. CA-09's
+    service-locator scan matching two patterns on one line (`request.app.state.pool` matches
+    both `\\brequest\\.app\\b` and `\\bapp\\.state\\b`) reported the same line twice. Order-
+    preserving: keeps the first occurrence."""
+    seen: set[tuple[str, str, int, str]] = set()
+    out: list[Finding] = []
+    for f in findings:
+        key = (f.rule_id, f.path, f.line, f.what)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(f)
+    return out
+
+
+def _exception_matches(finding: Finding, exc: dict) -> bool:
+    return exc.get("rule") == finding.rule_id and exc.get("path", "") in finding.key
+
+
+def apply_exceptions(findings: list[Finding], exceptions: list[dict]) -> tuple[list[Finding], list[Finding]]:
+    """Returns (kept, stale_exception_findings). A matched finding is dropped from `kept` (it is
+    a tolerated exception, not a FAIL); an exception matching nothing is reported as RP-3."""
+    kept: list[Finding] = []
+    matched_idx: set[int] = set()
+    for f in findings:
+        hit = False
+        for i, exc in enumerate(exceptions):
+            if _exception_matches(f, exc):
+                matched_idx.add(i)
+                hit = True
+                break
+        if not hit:
+            kept.append(f)
+    stale = [
+        Finding(
+            "RP-3",
+            "exception-hygiene",
+            exc.get("path", ""),
+            0,
+            f"exception {exc.get('rule')} {exc.get('path')} matches nothing",
+            "delete this exception (RP-3)",
+            symbol=exc.get("path", ""),
+        )
+        for i, exc in enumerate(exceptions)
+        if i not in matched_idx
+    ]
+    return kept, stale
+
+
+def apply_baseline(findings: list[Finding], baseline_path: Path) -> tuple[list[Finding], list[Finding]]:
+    """Returns (new_violations_to_report, resolved_baseline_findings). Baseline-listed findings
+    that still occur are SUPPRESSED from the report (ratchet: not new, not our problem today) but
+    are not returned in either list — callers that want them can inspect `findings` directly."""
+    if not baseline_path.exists():
+        return findings, []
+    entries = {
+        line.strip()
+        for line in baseline_path.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    }
+    current_keys = {f.key for f in findings}
+    new_violations = [f for f in findings if f.key not in entries]
+    resolved = sorted(entries - current_keys)
+    resolved_findings = [
+        Finding(
+            "RP-4",
+            "baseline-ratchet",
+            key.split(" ", 1)[-1].split(":")[0] if " " in key else key,
+            0,
+            f"baseline entry resolved: {key}",
+            "remove it from the baseline file (RP-4)",
+            symbol=key,
+        )
+        for key in resolved
+    ]
+    return new_violations, resolved_findings
+
+
+def run_mechanical_checks(ctx: Ctx) -> dict[str, list[Finding] | None]:
+    return {rule_id: fn(ctx) for rule_id, fn in MECHANICAL_CHECKS.items()}
+
+
+def format_report(findings: list[Finding], na_rules: list[str]) -> str:
+    lines = []
+    order = {"S1": 0, "S2": 1, "S3": 2, "S4": 3}
+    findings_sorted = sorted(
+        findings, key=lambda f: (order.get(SEVERITY.get(f.rule_id, "S4"), 4), f.rule_id, f.path, f.line)
+    )
+    for f in findings_sorted:
+        lines.append(f"FAIL  {f.rule_id} {f.name}  {f.path}:{f.line}")
+        lines.append(f"      what: {f.what}")
+        lines.append(f"      fix:  {f.fix}")
+    for rule_id in na_rules:
+        lines.append(f"N/A   {rule_id}  not adopted by this project")
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", required=True, type=Path)
+    parser.add_argument("--config", type=Path, default=None)
+    parser.add_argument("--format", choices=["text", "json"], default="text")
+    parser.add_argument("--write-baseline", action="store_true")
+    args = parser.parse_args(argv)
+
+    config = Config()
+    if args.config:
+        overrides = json.loads(args.config.read_text(encoding="utf-8"))
+        for key, value in overrides.items():
+            setattr(config, key, value)
+
+    repo_root = args.root.resolve()
+    ctx = Ctx(repo_root, config)
+
+    if not _has_any_ring(ctx):
+        findings = _smell_scan(ctx)
+        header = "unlayered: smell scan; see references/refactor-playbook.md step 1"
+        if args.format == "json":
+            print(json.dumps({"header": header, "findings": [f.__dict__ for f in findings]}, indent=2))
+        else:
+            print(header)
+            print(format_report(findings, []))
+        return 1 if findings else 0
+
+    by_rule = run_mechanical_checks(ctx)
+    na_rules = [rid for rid, findings in by_rule.items() if findings is None]
+    all_findings: list[Finding] = [f for findings in by_rule.values() if findings for f in findings]
+    all_findings += check_rp1_ring_registry(ctx)
+    all_findings += check_rp5_wiring_module(ctx)
+    all_findings = dedupe_findings(all_findings)
+
+    kept, stale_exceptions = apply_exceptions(all_findings, config.arch_exceptions)
+
+    baseline_path = repo_root / config.baseline_file
+    if args.write_baseline:
+        baseline_path.write_text("\n".join(sorted(f.key for f in kept)) + "\n", encoding="utf-8")
+        print(f"wrote {len(kept)} entries to {baseline_path}")
+        return 0
+
+    new_violations, resolved = apply_baseline(kept, baseline_path)
+    report_findings = new_violations + stale_exceptions + resolved
+
+    if args.format == "json":
+        print(json.dumps([f.__dict__ for f in report_findings], indent=2))
+    else:
+        print(format_report(report_findings, na_rules))
+
+    return 1 if report_findings else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

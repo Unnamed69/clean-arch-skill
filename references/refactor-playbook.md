@@ -1,0 +1,123 @@
+# Refactor playbook: vibe-coded → layered, DI'd, tripwired
+
+Rules are cited by id from `references/rules.md`. Language mechanics from `lang/<lang>.md`.
+Enforcement mechanics (ratchet baseline, registration points) from `references/enforcement-and-hooks.md`.
+
+## Ground rules
+
+- One commit per step (large steps: one commit per packet). Gate green at every commit: tests + linter + arch checks.
+- A rule's tripwire lands in the same commit as the rule. No rule exists "by convention" for even one commit.
+- Behaviour frozen throughout. Every deliberate deviation gets a numbered entry (D1, D2…) in the plan with where it shows.
+- No shims that outlive their step. A delegate left for one commit is deleted in the next, and the plan says which.
+- Every rule in `rules.md` is in scope from step 2. Do not scope a rule to "the Postgres ports first" or "the reported file only" — apply it to every instance, scanning directories.
+
+## Packet-sized delegation
+
+- Slice each step into packets one agent can finish: ≤~15 files, one concern, its own green gate.
+- Brief per packet: rule ids in force, exact files, the gate command, the tripwire to add or tighten, the characterization tests that must stay green.
+- Main session after every packet: read the diff, rerun the full gate itself (never trust the report alone), run integration tests when a constructor signature changed (CA-19), then brief the next packet.
+- Write large specs to files and pass the path; do not stream them as one giant tool payload.
+
+## Step 0 — freeze behaviour
+
+1. List invariants from README/docstrings (error codes, "never raises", "no degraded mode", idempotency, wire payloads, ids/hashes).
+2. Add characterization tests at the wire boundary (HTTP/CLI/queue): status codes, payload bytes, persisted identity values.
+3. Record baseline numbers: test count, lint clean, eval metrics if any.
+
+Done when: invariants list is in the plan; characterization tests green on the untouched code; baseline recorded.
+
+## Step 1 — survey smells
+
+Walk the code for each smell below; record `file:line` → rule id in the plan.
+
+| Smell (vibe-coded) | Rule |
+|---|---|
+| Use case imports/constructs a concrete client | CA-01, CA-05 |
+| Router/handler imports a DB driver, runs SQL, calls a client | CA-01, CA-16 |
+| Orchestrators take untyped `pool, settings, client` positionals; only one or zero interfaces | CA-04 |
+| Tests fake the driver by pattern-matching SQL | CA-04, CA-18 |
+| Settings/env read all over; cached settings singleton | CA-08 |
+| Objects stuffed on a framework state bag, fetched with a fallback | CA-09 |
+| Import guards / stub clients from staged delivery | CA-10 |
+| Pure logic fused with I/O in one function (cache + LLM + validation; FS + parse + rules) | CA-07, CA-06 |
+| Module-level functions holding logic or wiring | CA-06 |
+| `X | None` collaborators encoding a flag | CA-13 |
+| `getattr(port, "name", default)` | CA-12 |
+| Tuples crossing module boundaries | CA-11 |
+| Async boot that opens things while constructing | CA-15, CA-14 |
+| `while True` + sleep in business code | CA-17 |
+| Duplicated private helpers | CA-03 |
+
+Done when: every hit is listed with a rule id and the step that fixes it.
+
+## Step 2 — layer contract in RATCHET mode
+
+1. Create the ring directories (empty packages) — layer tools fail on a missing layer.
+2. Add every tripwire from `rules.md` for the language (`lang/<lang>.md` §Checks), in ratchet mode: existing violations are written to the baseline file; new ones fail.
+3. Add the unknown-top-level-package check and ring registry (`enforcement-and-hooks.md` RP-1).
+
+Done when: gate green; baseline file committed; introducing one new violation of any rule turns the gate red (verify one, revert).
+
+## Step 3 — extract ports from call sites
+
+1. For each external dependency, write a port interface whose methods are what today's call sites use — not the backend API.
+2. Put the records crossing it beside it, named (CA-11). A concept shared by two ports and a domain rule → domain entity.
+3. Add `use_cases/errors` base errors; adapters will raise them.
+4. Write in-memory fakes of every port in test support.
+
+Done when: every port has ≥1 fake; CA-11 baseline entries for ports = 0; gate green.
+
+## Step 4 — constructor DI + composition root (two-phase boot)
+
+1. Providers: constructor stores config + injected client factory; `open()`/`aclose()` lifecycle pair on every provider (no-op `open()` if lazy).
+2. Classes for every component (CA-05, CA-06); monkeypatch seams → constructor params.
+3. `wire()` synchronous, constructs everything, opens nothing (CA-15); required-config validation first.
+4. `Container(providers in boot order, …)`; `start()` = probe through the port (CA-14) then open in order; `aclose()` reverse.
+5. Entry point: `wire()` → `try start() … finally aclose()`; handlers built with interactors, mounted from the container.
+6. Delete the service locator (CA-09) and every import guard (CA-10) in this step — not later.
+7. Tests: wire with zero live deps; a failed `start()` closes what it opened; test container builder uses the real `wire()` shape with fakes.
+
+Done when: CA-05/06/09/10/14/15 baseline entries = 0; wiring test builds the graph with no network; gate green.
+
+## Step 5 — providers/repositories split, settings only in providers
+
+1. Split each adapter into transport (provider) and parse/map (repository) (CA-07).
+2. Runtime types both need (errors, driver-free DTOs) → driver-free sibling module, re-exported by the provider.
+3. Settings: one method per config record; inner rings take records (CA-08). SQL → generated queries if CA-18 adopted.
+
+Done when: CA-07/08 baseline entries = 0; import contract passes with no cache; gate green; integration tests green.
+
+## Step 6 — shapes and boundaries
+
+1. Named records on every port (CA-11) — whole ports dir.
+2. Null Object per switchable port; flag read once in `wire()` (CA-13).
+3. Direct port reads + a conformance test per port (CA-12).
+4. Handlers take interactors; missing interactors created (CA-16).
+5. Drivers split out of use cases; interval config to the driver (CA-17).
+
+Done when: all remaining non-S4 baseline entries = 0; gate green.
+
+## Step 7 — tighten
+
+1. Delete the baseline file and ratchet mode; every check is hard.
+2. Mutation-verify each tripwire once (re-add the original offender, see `file:line`, revert).
+3. Write `docs/architecture.md` + the CLAUDE.md/AGENTS.md section from `references/project-docs.md`.
+4. Offer hook/CI install per `references/enforcement-and-hooks.md` §Install protocol.
+
+Done when: no baseline file exists; every rule id has a green tripwire (or is recorded review-only); project docs written.
+
+## Don't repeat chat-v2
+
+Each line cost chat-v2 a re-plan or a re-review.
+
+- **Rules found late.** R5–R10 were review findings after "done", each a new plan addendum + tripwire. → All rules from `rules.md` are in force from step 2; audit against the full list before declaring done.
+- **Service locator kept as a transition.** Plan-1 rebuilt `app.state` as `dependencies.py` + a type-only import trick; plan-2 deleted it. → Constructor DI straight away (step 4); no locator ever, even temporarily.
+- **Async composition root specified by the plan.** Plan-2 wrote `async build()` "reproducing today's boot order exactly" — faithful to the old bug; R7 then R8 undid it. → Two-phase boot from the first wiring commit; do not port boot order, port the graph.
+- **Nullable collaborators spread before the Null Object.** Plan-1's container had `generator: … | None` and `ReindexGame(expand=None)`; by R6, five sites + four container fields. → CA-13 tripwire from step 2; the first switchable feature gets a `NoX`.
+- **Rules scoped to a subset, then widened.** R4 covered three ports via a file allow-list; widening found three more blind spots (sync methods, kw-only params, a whole file). → Scan directories; never file lists.
+- **Error class in the provider module.** Repositories needing to catch it imported the driver transitively; two parallel agents hit the same wall. → Driver-free error module from the first provider.
+- **Tripwire with a latent hole.** CA-14's guard collected only interface methods, not data members — a false positive waiting. → Assert guard-set contents; mutation-verify.
+- **Integration-only helper drifted for three packets.** → CA-19 check, and run integration tests in the packet that changes a signature.
+- **Name/file mismatch ignored for two refactors.** `IndexScheduler` in `index_sweep_coordinator.py` hid a driver in a use case. → Treat a class/file name mismatch as a survey finding.
+- **Stale cached import check.** A cached `lint-imports` reported "kept" for a changed file. → Run import contracts with no cache in the suite.
+- **Relocate vs split.** Moving the scheduler class whole would have broken CA-01 (a handler calls its policy half). → When a class straddles rings, split along the seam; move only the outer half.

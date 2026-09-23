@@ -1,0 +1,308 @@
+# TypeScript
+
+What `SKILL.md` Step 0 promises for this language. Rule text and severities stay in
+`references/rules.md`; this file only supplies the TypeScript-specific mechanics.
+
+## Ring directories
+
+Root is `src/` (ESM, `"type": "module"`). Filenames are kebab-case.
+
+| Ring | Directory | Notes |
+|---|---|---|
+| utils | `src/utils/` | no project imports, one category per file |
+| domain | `src/domain/entities/`, `src/domain/rules/` | pure |
+| use-cases | `src/use-cases/`, `src/use-cases/ports/`, `src/use-cases/dto/` | ports own the records crossing them |
+| interfaces | `src/interfaces/http/handlers/` (or `cli/`, `grpc/`…) | sibling of infrastructure |
+| infrastructure | `src/infrastructure/providers/`, `src/infrastructure/repositories/` | sibling of interfaces |
+| bootstrap | `src/bootstrap/` | `wire()` + `Container` + `Server` |
+| main | `src/main.ts` | entry point; the one free-function exemption besides `utils/` |
+
+## Idiom mapping
+
+| Concept | TypeScript spelling |
+|---|---|
+| Port (interface) | a plain `interface` in `use-cases/ports/<name>.ts` — TS interfaces are structurally checked, no `@runtime_checkable` equivalent needed |
+| Named immutable record | a `readonly` `interface`/`type` beside the port/DTO it belongs to — **not** a class. Chosen over "class with readonly fields" because TS interfaces are pure compile-time shape with zero runtime cost or CA-05 question to ask; a class would need either a constructor (ceremony for a value with no behaviour) or to dodge CA-05 by holding zero fields, which is more surprising than "records are never classes." |
+| Null Object | a class implementing the port, declared in the SAME module as the port, returning the EMPTY value from every method. Needs no constructor (zero fields) unless it has genuine tunables. |
+| Lifecycle pair | `open(): Promise<void>` / `close(): Promise<void>` on every provider (an `interface Lifecycle { open(); close(); }` in `bootstrap/container.ts`); a no-op `open()` if the client is lazy |
+| Settings | a class whose constructor parses `process.env` once through a `zod` schema into `readonly` fields (`new Env()`), read ONLY in `infrastructure/` (top level, not inside `providers/`/`repositories/` specifically), `bootstrap/`, and `main.ts`. A bare `loadEnv()` FUNCTION is not used — it would be a free function outside `utils/`, i.e. a CA-06 violation; wrapping the same parse in a constructor sidesteps that for free. |
+| Handler / controller | a plain class taking interactors through its constructor, exposing `register(app: FastifyInstance): void` (or the framework's route-registration shape) |
+| Composition root | `class ContainerBuilder { wire(): Container }` (a plain, non-`async` method, no I/O) + `class Container { start(): Promise<void>; close(): Promise<void>; }` (async, owns the lifecycle) |
+| Entry point | `src/main.ts`, one `export function main(): void`, called with a bare `main();` at module scope (no `if (require.main === module)` — that guard is CommonJS; ESM has no equivalent worth adding for a template) |
+
+## Registration points (RP-1…RP-6) — where they live in this repo
+
+All six live in ONE place: the object returned by `defaultConfig()` at the top of
+`tests/architecture/arch-checks.ts`.
+
+| Id | Config field(s) |
+|---|---|
+| RP-1 | `srcRoot`, `archRings` |
+| RP-2 | `thirdpartyAllow` (per ring: `{module, reason, owner}[]`) |
+| RP-3 | `archExceptions` (`{rule, path, reason, owner}[]`) |
+| RP-4 | `baselineFile` |
+| RP-5 | `wiringModule` |
+| RP-6 | `generatedDirs` |
+
+A project whose layout differs from the template does not edit `arch-checks.ts` — it passes
+`--config path/to/overrides.json` with the same key names, or copies `arch-checks.ts` in and
+edits the `defaultConfig()` block directly (the template ships the direct-edit form, same as the
+Python kit, since a project owns its copy after `init`).
+
+## §Checks
+
+| Rule | Check function (`arch-checks.ts`) | Command |
+|---|---|---|
+| CA-01 dependency-rule | `checkCA01` | `npx vitest run tests/architecture -t CA-01` |
+| CA-02 framework-free-core | `checkCA02` | `npx vitest run tests/architecture -t CA-02` |
+| CA-03 utils-at-the-bottom | `checkCA03` | `npx vitest run tests/architecture -t CA-03` |
+| CA-04 ports-owned-inward | `checkCA04` (mechanical subset only; port-as-parameter-type + DTO mapping stay review) | `npx vitest run tests/architecture -t CA-04` |
+| CA-05 constructor-injection | `checkCA05` (scans `ClassDeclaration`s only — see TS form below; "constructs no collaborator" stays review) | `npx vitest run tests/architecture -t CA-05` |
+| CA-06 no-free-functions | `checkCA06` (TS form below) | `npx vitest run tests/architecture -t CA-06` |
+| CA-07 providers-and-repositories | `checkCA07` | `npx vitest run tests/architecture -t CA-07` |
+| CA-08 config-as-values | `checkCA08` | `npx vitest run tests/architecture -t CA-08` |
+| CA-09 no-service-locator | `checkCA09` (grep patterns + an AST pass for a top-level mutable `let`/`var`) | `npx vitest run tests/architecture -t CA-09` |
+| CA-10 fail-loud-boot | `checkCA10` (TS spelling below) | `npx vitest run tests/architecture -t CA-10` |
+| CA-11 named-port-shapes | `checkCA11` | `npx vitest run tests/architecture -t CA-11` |
+| CA-12 read-ports-directly | `checkCA12` (heuristic, no type checker — see Limits below) | `npx vitest run tests/architecture -t CA-12` |
+| CA-13 null-object-not-null | `checkCA13` (TS form below) | `npx vitest run tests/architecture -t CA-13` |
+| CA-14 probe-through-ports | `checkCA14` | `npx vitest run tests/architecture -t CA-14` |
+| CA-15 composition-root-wires | `checkCA15` | `npx vitest run tests/architecture -t CA-15` |
+| CA-16 handlers-take-interactors | `checkCA16` | `npx vitest run tests/architecture -t CA-16` |
+| CA-17 drivers-outside-use-cases | `checkCA17` (TS form below) | `npx vitest run tests/architecture -t CA-17` |
+| CA-18 queries-outside-code (recommended) | `checkCA18` — returns `null` (n/a, never FAIL) unless `Config.queriesDir` is set | `npx vitest run tests/architecture -t CA-18` |
+| CA-19 support-helpers-typechecked (recommended) | not a separate check — `tsconfig.json` includes `tests/`, so `npm run typecheck` (`tsc --noEmit`) already fails on a support helper's signature drift. The compiler covers it, per `rules.md`'s own note for Go/TS. | `npm run typecheck` |
+
+Everything else in `rules.md` for each rule (the "why", the smell, the full fix) is prose; the
+table above is the mechanical half only.
+
+## The one dependency: `typescript`, and how it is resolved
+
+`arch-checks.ts` uses the TypeScript **compiler API** (`ts.createSourceFile`, `ts.SyntaxKind`,
+`ts.forEachChild`…) for every AST question — no `import-linter`/`madge`/eslint-plugin equivalent,
+no bundler, no `ts-node`. It never statically `import`s `"typescript"`; `loadTypeScript(root)`
+resolves it at runtime with `createRequire(path.join(root, "package.json")).resolve("typescript")`
+and a dynamic `import()` of the resolved path — target repo's own dependency first. If that fails
+(the repo has no `typescript` installed, or the audit script itself is invoked from OUTSIDE any
+project), it falls back to the skill's own copy at `selftest/typescript/node_modules` (resolved
+relative to `arch-checks.ts`'s own file location, four directories up to the skill root then into
+`selftest/typescript`).
+
+**Version pin: `typescript` must be `^5.x` (the template pins `^5.9.3`).** TypeScript 7 (the
+Go-based "tsgo" rewrite, current as of this writing) restructured the npm package's `exports` map
+so its main entry point (`import "typescript"`) no longer resolves to the classic JS Compiler API
+at all — `req.resolve("typescript")` there lands on a `version.cjs` stub with none of
+`createSourceFile`/`SyntaxKind`. `loadTypeScript` detects this (checks for
+`createSourceFile`/`SyntaxKind` on the resolved module) and fails LOUDLY with a message naming the
+`^5.9` pin, rather than a cryptic `Cannot read properties of undefined` three call frames deep
+inside a check. Re-check this pin when TS 7 stabilizes and exposes an equivalent API surface.
+
+## Running the checks
+
+- Everything: `npm test` (also runs the architecture suite)
+- Architecture only: `npx vitest run tests/architecture`
+- Type-check (also covers CA-19): `npm run typecheck`
+- Standalone, no vitest, audits ANY repo: `node tests/architecture/arch-checks.ts --root <repo>`
+
+## Import resolution (relative paths + `paths` aliases)
+
+Every check works off `ImportEdge`s collected per file: `import ... from '...'`, `export ... from
+'...'` (re-exports), `import x = require('...')`, and `require('...')`/dynamic `import('...')`
+calls. `import type { X } from '...'` (and `export type { X } from ...`) is excluded from every
+layer check — the whole-import `isTypeOnly` flag only; a MIXED import (`import { type A, b } from
+'...'`) is treated as a runtime edge, matching how the Python kit only excludes a whole
+`TYPE_CHECKING` block, not a per-name flag.
+
+A relative specifier (`./x`, `../x`) resolves against the importing file's directory, trying
+`<path>`, `<path>.ts`, `<path>.tsx`, `<path-with-.js-swapped-for-.ts>`, and `<path>/index.ts` in
+that order. A `paths`-aliased specifier (`@/*`-style: `Config.tsconfigPath`, default
+`tsconfig.json`, read for `compilerOptions.baseUrl`/`paths`, first target only, single wildcard
+form) resolves the same way against the alias's target directory. Anything that resolves to a
+file OUTSIDE `srcRoot` is tagged `"__outside_src__"` (treated as project-adjacent, not
+third-party, so it neither triggers CA-02/07's allow-list nor CA-01's ring check). Anything that
+does not resolve at all is treated as external (a Node builtin or an npm package) — `isBuiltin`
+checks `node:module`'s `builtinModules`.
+
+## CA-05 in TypeScript form
+
+Only `ClassDeclaration`s are scanned — a named immutable record is a `readonly` interface/type
+(§Idiom mapping), so it never reaches this check at all. A class needs a constructor UNLESS it
+holds no per-instance state: zero `PropertyDeclaration` members that are not `static` (a `static
+readonly` constant beside a Null Object's methods does not by itself require a constructor), or it
+`extends` something named/ending in `Error` (a custom domain error). "Constructs no collaborator
+itself" (the other half of CA-05) stays review-only, same as Python — the smell-scan mode
+approximates it heuristically (any `new UpperCaseName(...)` inside a constructor body).
+
+## R3/CA-06 in TypeScript form
+
+A top-level (module-scope) `function` declaration OR a top-level `const x = (...) => ...` /
+`const x = function (...) {...}` is legal ONLY in `src/utils/*.ts`, as `main()` in `src/main.ts`,
+and inside `Config.generatedDirs`. An **exported `const` of a non-function VALUE** (a constant, a
+zod schema, a config object) is always fine — only function-SHAPED top-level bindings are in
+scope, mirroring "a free function that does I/O or holds state," not "any top-level declaration."
+
+## CA-09 TypeScript spellings
+
+`fastify.decorate(`, `app.locals`, `request.server.<x>`, `globalThis.<x> =`/`global.<x> =`
+(assignment to a global singleton), `Container.get(`, `ServiceLocator` — grepped, zero allow-list
+(`Config.serviceLocatorPatterns`). Plus one AST pass: a top-level `let`/`var` (not `const`) is
+flagged as module-level mutable state — the TS shape of the module-global cache/singleton the
+constructor-DI rule exists to ban (a `const` binding to an object with mutable fields, e.g. `const
+cache = new Map()`, is NOT flagged — only rebindable top-level bindings are, matching "the
+variable itself can point somewhere else," not "the thing it points to has mutable innards").
+
+## CA-10 TypeScript spelling
+
+`try { require(...) }` or `try { await import(...) }` guarded by a `catch` clause — a
+`TryStatement` whose try-block contains a `require(...)` call or a dynamic `import(...)` call,
+and which has a `catch`. `ts.isImportCall` exists at runtime but is not part of the public
+`typescript.d.ts` surface, so dynamic-import detection is hand-rolled: a `CallExpression` whose
+`.expression` is the `import` keyword token (`ts.SyntaxKind.ImportKeyword`).
+
+## CA-12 in TypeScript form — and its limits
+
+Two structural shapes, no `ts.TypeChecker` involved (a full type-checked `ts.Program` would need
+resolving the whole project graph, defeating the "single dependency, no build step" design):
+
+- `(x as any).prop ?? default` — a cast-and-hedge read. Matched even through parentheses
+  (`(expr as any)` always parses as a `ParenthesizedExpression` wrapping the `AsExpression` — an
+  early version of this check missed that and produced zero findings on real code until fixed).
+- `'literal' in x ? a : b` — a reflective membership probe with a literal key — but **only when
+  `x` is a MEMBER ACCESS** (`this.port`, `someCollaborator.thing`), never a bare identifier.
+  Auditing `chat-service` surfaced the false-positive shape this guard exists for:
+  `'flag' in input ? (input.flag ?? null) : (existing?.flag ?? null)` in
+  `src/db/annotations-store.ts` — idiomatic TS for "was this optional key supplied on a partial-
+  update DTO," with no collaborator and no owned contract anywhere nearby. Restricting the right-
+  hand side to a property/element access keeps the check aimed at "reading a THING YOU DEPEND ON"
+  rather than "reading a plain function parameter," at the cost of also missing a genuine
+  violation shaped `'model_name' in embedder ? ... : ...` where `embedder` is itself a bare local
+  variable holding the collaborator (not a field). That residual miss is accepted; a
+  TypeChecker-based version could resolve it by checking whether the identifier's declared type is
+  a port interface, which is exactly the added machinery this design avoids.
+- **Not implemented at all**: optional-chaining-with-fallback on a port-typed collaborator
+  (`this.port?.prop ?? default`). Telling "the field is a port I own" from "the field is any
+  ordinary optional value" needs type information; without a `TypeChecker` every optional-chain-
+  then-`??` in the codebase would have to be flagged, which is not a usable signal (it is one of
+  the single most common TS idioms for "use a default"). Left as a documented gap rather than a
+  noisy heuristic.
+
+## CA-13 in TypeScript form
+
+`param?: T` (an optional constructor parameter) OR a constructor parameter typed `T | undefined`
+/ `T | null` (a `UnionTypeNode` containing the `undefined`/`null` keyword or `null` literal type),
+scoped to `domain/`, `use-cases/`, `bootstrap/`, `interfaces/` — same scope as Python.
+`infrastructure/` stays exempt (an adapter's own injectable test seam over a surface it does not
+own). Scope is constructor parameters only: an optional/nullable parameter on a regular METHOD is
+legal, matching Python's "value vs. collaborator" line.
+
+## CA-15 in TypeScript form
+
+No `await` and no `async` function/method/arrow ANYWHERE in the wiring module file (not just
+inside `wire()` itself — same as Python's whole-module scan, since a stray `async` helper method
+elsewhere in the composition-root class is just as much a smell). Detected via
+`ts.SyntaxKind.AwaitExpression` and an `AsyncKeyword` modifier on any function-shaped node.
+
+## CA-17 in TypeScript form
+
+`setInterval(...)`, or a `while (true)` / `for (;;)` with no `break` reachable at its OWN nesting
+level, under `use-cases/`. The own-break finder stops descending at a nested loop or function
+boundary (a `break` belonging to an inner loop is never credited to the outer one) — the direct
+TS port of the Python kit's `_OwnBreakFinder` precision fix.
+
+## Unlayered / smell-scan mode — and a precision fix from auditing real code
+
+`hasAnyRing` decides whether a repo gets the full layered rule set or the unscoped smell scan
+(`SKILL.md` §audit). A single coincidentally-named top-level directory is NOT enough evidence: a
+vibe-coded service with nothing but a generic `src/utils/` grab-bag would otherwise be
+misclassified as "layered" (because `utils` happens to match one ring's directory name) and buried
+in RP-1 "unknown package" noise for every one of its OTHER, unrelated top-level directories — this
+is exactly what happened auditing `chat-service` (`src/utils/` alongside a dozen unrelated dirs:
+`api/`, `cache/`, `core/`, `db/`, `middleware/`, `nl-to-query/`, `observability/`, `scripts/`,
+`services/`, `shared/`, `tools/`, `types/`), producing 18 RP-1 findings and 680 CA-06 findings
+before the fix. The rule is now: at least TWO matching ring top-level directories, OR one match
+plus the wiring module (`Config.wiringModule`) actually existing on disk (a partial, in-progress
+adoption where only `bootstrap/` exists yet).
+
+## Init mutation check
+
+Apply this mutation, run `npm run arch` (or `npx vitest run tests/architecture -t CA-06`), see it
+fail naming `file:line`, then revert:
+
+```ts
+// src/use-cases/create-greeting.ts — add a free function outside utils/
+function debugDump(x: string): void {
+  console.log(x);
+}
+```
+
+(CA-06 was picked because it needs no live dependency and no existing class to break — the
+smallest mutation that proves the tripwire fires, same reason the Python kit picked it.)
+
+## Hook commands
+
+**`.pre-commit-config.yaml`** (local hook, no external repo needed):
+
+```yaml
+repos:
+  - repo: local
+    hooks:
+      - id: clean-arch
+        name: clean architecture checks
+        entry: npx vitest run tests/architecture
+        language: system
+        pass_filenames: false
+        always_run: true
+```
+
+**husky + lint-staged is overkill for an always-run check** — a plain `.git/hooks/pre-commit` (no
+framework) or a one-line lefthook entry is enough:
+
+```yaml
+# lefthook.yml
+pre-commit:
+  commands:
+    clean-arch:
+      run: npx vitest run tests/architecture
+```
+
+**Plain `.git/hooks/pre-commit`:**
+
+```sh
+#!/bin/sh
+set -e
+npx vitest run tests/architecture
+```
+
+```sh
+chmod +x .git/hooks/pre-commit
+```
+
+**GitHub Actions job:**
+
+```yaml
+name: architecture
+on: [push, pull_request]
+jobs:
+  arch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm test
+      - run: npm run typecheck
+```
+
+## Audit command
+
+```sh
+node tests/architecture/arch-checks.ts --root <repo-root> [--config <json>] [--format text|json] [--write-baseline]
+```
+
+Exit code 1 on any FAIL/finding (matches `SKILL.md` Mode: audit report shape — FAIL/REVIEW, ranked
+S1→S4). Read-only; never writes except `--write-baseline`. Resolves `typescript` from the target
+repo first (see §The one dependency above), so it audits a repo whose `node_modules` was never
+installed for THIS skill, only for itself — and even a repo with no `typescript` at all, via the
+skill's own fallback copy.

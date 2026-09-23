@@ -1,0 +1,45 @@
+package checks
+
+import (
+	"path/filepath"
+	"testing"
+)
+
+// TestArchitecture is the project's own arch test (SKILL.md §Checks / lang/go.md §Arch test
+// command): `go test ./... -run 'TestArchitecture/CA-06'` runs exactly one rule's mechanical
+// check against templates/go itself (repoRoot three levels up from tools/archcheck/checks).
+func TestArchitecture(t *testing.T) {
+	repoRoot, err := filepath.Abs(filepath.Join(".", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := DefaultConfig()
+	c, err := NewCtx(repoRoot, cfg)
+	if err != nil {
+		t.Fatalf("NewCtx: %v", err)
+	}
+	if !c.HasAnyRing() {
+		t.Fatal("templates/go must be layered (HasAnyRing == true) to run the mechanical checks")
+	}
+	for id, fn := range MechanicalChecks {
+		t.Run(id, func(t *testing.T) {
+			findings := fn(c)
+			for _, f := range findings {
+				if f.Review {
+					continue // REVIEW findings do not fail the arch test, only FAIL does
+				}
+				t.Errorf("%s %s:%d — %s (fix: %s)", f.RuleID, f.Path, f.Line, f.What, f.Fix)
+			}
+		})
+	}
+	t.Run("RP-1", func(t *testing.T) {
+		for _, f := range CheckRP1RingRegistry(c) {
+			t.Errorf("%s %s:%d — %s", f.RuleID, f.Path, f.Line, f.What)
+		}
+	})
+	t.Run("RP-5", func(t *testing.T) {
+		for _, f := range CheckRP5WiringModule(c) {
+			t.Errorf("%s %s:%d — %s", f.RuleID, f.Path, f.Line, f.What)
+		}
+	})
+}

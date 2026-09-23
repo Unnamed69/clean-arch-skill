@@ -1,0 +1,180 @@
+# Python
+
+What `SKILL.md` Step 0 promises for this language. Rule text and severities stay in
+`references/rules.md`; this file only supplies the Python-specific mechanics.
+
+## Ring directories
+
+Root package is `app/` (any name is fine — set `Config.root_package`/`src_root` to match). No
+rename needed for a project already shaped this way; a project with a different top package name
+just needs the two `Config` fields set once.
+
+| Ring | Directory | Notes |
+|---|---|---|
+| utils | `app/utils/` | stdlib only, one category per file |
+| domain | `app/domain/entities/`, `app/domain/rules/` | pure |
+| use_cases | `app/use_cases/`, `app/use_cases/ports/`, `app/use_cases/dto/` | ports own the records crossing them |
+| interfaces | `app/interfaces/http/handlers/` (or `cli/`, `grpc/`…) | sibling of infrastructure |
+| infrastructure | `app/infrastructure/providers/`, `app/infrastructure/repositories/` | sibling of interfaces |
+| bootstrap | `app/bootstrap/` | `wire()` + `Container` + `Server` |
+| main | `app/main.py` | entry point; the one free-function exemption besides `utils/` |
+
+## Idiom mapping
+
+| Concept | Python spelling |
+|---|---|
+| Port (interface) | `typing.Protocol` in `use_cases/ports/<name>.py`, `@runtime_checkable` when a test needs to assert conformance |
+| Named immutable record | `@dataclass(frozen=True, slots=True)` beside the port/DTO it belongs to |
+| Null Object | a zero-field `@dataclass(frozen=True)` implementing the same Protocol, declared in the SAME module as the port |
+| Lifecycle pair | `async def open(self) -> None` / `async def aclose(self) -> None` on every provider; no-op `open()` if the client is lazy |
+| Settings | `pydantic_settings.BaseSettings` (or a stdlib `@dataclass` read from `os.environ` once) — read ONLY in `infrastructure/providers/`, `bootstrap/`, and `main.py` |
+| Handler / controller | a plain class taking interactors through `__init__`, exposing `router() -> APIRouter` (or the framework's route-registration shape) |
+| Composition root | `ContainerBuilder.wire() -> Container` (sync `def`, no I/O) + `Container.start()`/`Container.aclose()` (async, own the lifecycle) |
+| Entry point | `app/main.py`, one `def main() -> None`, called under `if __name__ == "__main__":` |
+
+## Registration points (RP-1…RP-6) — where they live in this repo
+
+All six live in ONE place: the `Config` dataclass at the top of
+`tests/architecture/arch_checks.py`.
+
+| Id | Config field(s) |
+|---|---|
+| RP-1 | `Config.src_root`, `Config.arch_rings` |
+| RP-2 | `Config.thirdparty_allow` (per ring: `[{"module", "reason", "owner"}]`) |
+| RP-3 | `Config.arch_exceptions` (`[{"rule", "path", "reason", "owner"}]`) |
+| RP-4 | `Config.baseline_file` |
+| RP-5 | `Config.wiring_module` |
+| RP-6 | `Config.generated_dirs` |
+
+A project whose layout differs from the template does not edit `arch_checks.py` — it passes
+`--config path/to/overrides.json` with the same key names, or copies `arch_checks.py` in and edits
+its `Config` block directly (both are supported; the template ships the direct-edit form since a
+project owns its copy after `init`).
+
+## §Checks
+
+| Rule | Check function (`arch_checks.py`) | Command |
+|---|---|---|
+| CA-01 dependency-rule | `check_ca_01` | `pytest tests/architecture -k CA-01` |
+| CA-02 framework-free-core | `check_ca_02` | `pytest tests/architecture -k CA-02` |
+| CA-03 utils-at-the-bottom | `check_ca_03` | `pytest tests/architecture -k CA-03` |
+| CA-04 ports-owned-inward | `check_ca_04` (mechanical subset only; port-as-parameter-type + DTO mapping stay review) | `pytest tests/architecture -k CA-04` |
+| CA-05 constructor-injection | `check_ca_05` ("constructs no collaborator" stays review) | `pytest tests/architecture -k CA-05` |
+| CA-06 no-free-functions | `check_ca_06` | `pytest tests/architecture -k CA-06` |
+| CA-07 providers-and-repositories | `check_ca_07` | `pytest tests/architecture -k CA-07` |
+| CA-08 config-as-values | `check_ca_08` | `pytest tests/architecture -k CA-08` |
+| CA-09 no-service-locator | `check_ca_09` | `pytest tests/architecture -k CA-09` |
+| CA-10 fail-loud-boot | `check_ca_10` | `pytest tests/architecture -k CA-10` |
+| CA-11 named-port-shapes | `check_ca_11` | `pytest tests/architecture -k CA-11` |
+| CA-12 read-ports-directly | `check_ca_12` | `pytest tests/architecture -k CA-12` |
+| CA-13 null-object-not-null | `check_ca_13` | `pytest tests/architecture -k CA-13` |
+| CA-14 probe-through-ports | `check_ca_14` (the "guard-set still contains the original offender" regression belongs in a PROJECT-specific test once a project has a real offender to name — see `rules.md` Tripwire hygiene) | `pytest tests/architecture -k CA-14` |
+| CA-15 composition-root-wires | `check_ca_15` | `pytest tests/architecture -k CA-15` |
+| CA-16 handlers-take-interactors | `check_ca_16` | `pytest tests/architecture -k CA-16` |
+| CA-17 drivers-outside-use-cases | `check_ca_17` | `pytest tests/architecture -k CA-17` |
+| CA-18 queries-outside-code (recommended) | `check_ca_18` — returns `None` (n/a, never FAIL) unless `Config.queries_dir` is set | `pytest tests/architecture -k CA-18` |
+| CA-19 support-helpers-typechecked (recommended) | `test_ca_19_test_support_helpers_match_the_signatures_they_call` in `test_architecture.py` directly (needs mypy — NOT in `arch_checks.py`, which stays stdlib-only) | `mypy tests/support/` |
+
+Everything else in `rules.md` for each rule (the "why", the smell, the full fix) is prose; the
+table above is the mechanical half only.
+
+## Arch test command
+
+```sh
+uv run pytest tests/architecture -q
+```
+
+Full suite (what every commit runs): `uv run pytest -q`. Import contracts have no separate
+command — `check_ca_01`/`04`/`07`/`08`/`16` re-parse the AST fresh on every run, so there is no
+cache to go stale (the chat-v2 lesson `test_import_contracts_hold` guards against with
+`lint-imports --no-cache` does not apply here — there is no cache to begin with).
+
+Audit a repo directly, no pytest, no installed deps:
+
+```sh
+python3 tests/architecture/arch_checks.py --root <repo>
+python3 tests/architecture/arch_checks.py --root <repo> --config overrides.json --format json
+```
+
+## Init mutation check
+
+Apply this mutation, run `uv run pytest tests/architecture -k CA-06`, see it fail naming
+`file:line`, then revert:
+
+```python
+# app/use_cases/create_greeting.py — add a free function outside utils/
+def _debug_dump(x: str) -> None:
+    print(x)
+```
+
+(CA-06 was picked because it needs no live dependency and no existing class to break — the
+smallest mutation that proves the tripwire fires.)
+
+## Hook commands
+
+**`.pre-commit-config.yaml`** (local hook, no external repo needed):
+
+```yaml
+repos:
+  - repo: local
+    hooks:
+      - id: clean-arch
+        name: clean architecture checks
+        entry: uv run pytest tests/architecture -q
+        language: system
+        pass_filenames: false
+        always_run: true
+```
+
+**Plain `.git/hooks/pre-commit`** (no pre-commit framework):
+
+```sh
+#!/bin/sh
+set -e
+uv run pytest tests/architecture -q
+```
+
+```sh
+chmod +x .git/hooks/pre-commit
+```
+
+**GitHub Actions job:**
+
+```yaml
+name: architecture
+on: [push, pull_request]
+jobs:
+  arch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+      - run: uv sync
+      - run: uv run pytest -q
+      - run: uv run ruff check .
+      - run: uv run mypy app tests/support
+```
+
+## Audit command
+
+```sh
+python3 tests/architecture/arch_checks.py --root <repo-root> [--config <json>] [--format text|json]
+```
+
+Exit code 1 on any FAIL (matches `SKILL.md` Mode: audit report shape — FAIL/REVIEW, ranked S1→S4).
+Read-only; never writes except `--write-baseline`.
+
+## R3/CA-06 in Python form
+
+A free (module-level) `def`/`async def` is legal ONLY in `app/utils/*.py`, as `main()` in
+`app/main.py`, and inside `Config.generated_dirs`. Everything else — including a helper that feels
+"too small for a class" — is a method: public if another ring calls it, private (`_leading_underscore`)
+otherwise. A rule class with no collaborators still takes its tunables through `__init__` (see
+`GreetingPolicy` in the template) rather than as bare module constants, so a caller can vary them.
+
+## CA-19 in Python form
+
+`mypy tests/support/` inside the unit suite (`test_ca_19_...` in `test_architecture.py`), filtered
+to `[call-arg]`/`[attr-defined]` lines under `tests/support/` — the two error codes that mean "a
+constructor's arity or an attribute drifted", not a general type-check gate (the rest of `app/`
+may carry unrelated, out-of-scope mypy findings).

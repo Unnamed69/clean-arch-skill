@@ -1,0 +1,22 @@
+{
+  "name": "clean-arch-template",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "clean-arch skill: minimal TypeScript template project (Clean Architecture, constructor DI)",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "arch": "node tests/architecture/arch-checks.ts --root .",
+    "lint": "echo 'no linter configured — see lang/typescript.md for an eslint suggestion' "
+  },
+  "dependencies": {
+    "fastify": "^5.1.0",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@types/node": "^22.9.0",
+    "typescript": "^5.9.3",
+    "vitest": "^2.1.5"
+  }
+}

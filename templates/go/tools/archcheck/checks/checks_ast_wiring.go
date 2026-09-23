@@ -1,0 +1,128 @@
+package checks
+
+import (
+	"fmt"
+	"go/ast"
+	"go/token"
+)
+
+func CheckCA14(c *Ctx) []Finding {
+	providerMethods := map[string]bool{}
+	for _, f := range c.FilesUnderRel(c.Config.ProvidersDir) {
+		for _, decl := range f.File.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv == nil || !fn.Name.IsExported() {
+				continue
+			}
+			providerMethods[fn.Name.Name] = true
+		}
+	}
+	portMethods := map[string]bool{}
+	for _, f := range c.FilesUnderRel(c.Config.PortsDir) {
+		for _, decl := range f.File.Decls {
+			gd, ok := decl.(*ast.GenDecl)
+			if !ok || gd.Tok != token.TYPE {
+				continue
+			}
+			for _, spec := range gd.Specs {
+				ts, ok := spec.(*ast.TypeSpec)
+				if !ok {
+					continue
+				}
+				iface, ok := ts.Type.(*ast.InterfaceType)
+				if !ok || iface.Methods == nil {
+					continue
+				}
+				for _, m := range iface.Methods.List {
+					for _, name := range m.Names {
+						portMethods[name.Name] = true
+					}
+				}
+			}
+		}
+	}
+	for _, m := range c.Config.LifecycleMethods {
+		delete(providerMethods, m)
+	}
+	survivors := map[string]bool{}
+	for m := range providerMethods {
+		if !portMethods[m] {
+			survivors[m] = true
+		}
+	}
+	var findings []Finding
+	for _, f := range c.FilesInRing("bootstrap") {
+		ast.Inspect(f.File, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || !survivors[sel.Sel.Name] {
+				return true
+			}
+			pos := c.FSet.Position(call.Pos())
+			findings = append(findings, Finding{
+				RuleID: "CA-14", Name: "probe-through-ports", Path: f.Rel, Line: pos.Line,
+				What:   fmt.Sprintf("bootstrap calls %s(...), a provider method no port declares", sel.Sel.Name),
+				Fix:    "ask the question through the port the use cases use, not the provider directly",
+				Symbol: sel.Sel.Name,
+			})
+			return true
+		})
+	}
+	return findings
+}
+
+var wiringBannedCalls = map[string]bool{
+	"Open": true, "Ping": true, "Connect": true, "Dial": true, "Start": true,
+}
+
+// CA-15 composition-root-wires (Go form): the wiring file has no call to
+// Open/Ping/Connect/Dial/Start (method-name match) or http.Get, and no goroutine (`go` stmt).
+func CheckCA15(c *Ctx) []Finding {
+	f, ok := c.byRel[c.Config.WiringModule]
+	if !ok {
+		return nil // RP-5 already reports the missing file
+	}
+	var findings []Finding
+	ast.Inspect(f.File, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.GoStmt:
+			pos := c.FSet.Position(node.Pos())
+			findings = append(findings, Finding{
+				RuleID: "CA-15", Name: "composition-root-wires", Path: f.Rel, Line: pos.Line,
+				What:   "goroutine in the wiring module",
+				Fix:    "wire() constructs only; move concurrency to Container.Start()",
+				Symbol: "go-stmt",
+			})
+		case *ast.CallExpr:
+			if sel, ok := node.Fun.(*ast.SelectorExpr); ok {
+				if x, ok := sel.X.(*ast.Ident); ok && x.Name == "http" && sel.Sel.Name == "Get" {
+					pos := c.FSet.Position(node.Pos())
+					findings = append(findings, Finding{
+						RuleID: "CA-15", Name: "composition-root-wires", Path: f.Rel, Line: pos.Line,
+						What:   "http.Get(...) call in the wiring module",
+						Fix:    "wire() opens nothing; move the network call to Container.Start()",
+						Symbol: "http.Get",
+					})
+					return true
+				}
+				if wiringBannedCalls[sel.Sel.Name] {
+					pos := c.FSet.Position(node.Pos())
+					findings = append(findings, Finding{
+						RuleID: "CA-15", Name: "composition-root-wires", Path: f.Rel, Line: pos.Line,
+						What:   fmt.Sprintf("%s(...) call in the wiring module", sel.Sel.Name),
+						Fix:    "wire() opens nothing; move the lifecycle call to Container.Start()",
+						Symbol: sel.Sel.Name,
+					})
+				}
+			}
+		}
+		return true
+	})
+	return findings
+}
+
+// CA-17 drivers-outside-use-cases (Go form): an infinite `for {}` loop with no `break`/`return`
+// of its own, or a `time.Tick`/`time.NewTicker` call, under usecases/.

@@ -1,0 +1,69 @@
+package checks
+
+import "path/filepath"
+
+// MechanicalChecks is every rule this tool checks mechanically. CA-19 is deliberately absent:
+// `go vet ./...` + `go build ./...` (with internal/testsupport built as part of the normal test
+// build) already covers it — see lang/go.md §CA-19 in Go form. CA-18 stays in the map but returns
+// nil (n/a, never FAIL) unless Config.QueriesDir is set, same convention as the Python/TS kits.
+var MechanicalChecks = map[string]func(*Ctx) []Finding{
+	"CA-01": CheckCA01,
+	"CA-02": CheckCA02,
+	"CA-03": CheckCA03,
+	"CA-04": CheckCA04,
+	"CA-05": CheckCA05,
+	"CA-06": CheckCA06,
+	"CA-07": CheckCA07,
+	"CA-08": CheckCA08,
+	"CA-09": CheckCA09,
+	"CA-10": CheckCA10,
+	"CA-11": CheckCA11,
+	"CA-12": CheckCA12,
+	"CA-13": CheckCA13,
+	"CA-14": CheckCA14,
+	"CA-15": CheckCA15,
+	"CA-16": CheckCA16,
+	"CA-17": CheckCA17,
+	"CA-18": CheckCA18,
+}
+
+// RunMechanicalChecks runs every check in MechanicalChecks and returns rule id -> findings (nil
+// for a rule that ran but found nothing OR that is N/A for this project, e.g. CA-18 with no
+// QueriesDir configured — the caller tells the two apart the same way the Python/TS kits do: an
+// N/A rule is one whose check function is defined to always return nil until a config field is
+// set, documented per rule in lang/go.md).
+func RunMechanicalChecks(c *Ctx) map[string][]Finding {
+	out := make(map[string][]Finding, len(MechanicalChecks))
+	for id, fn := range MechanicalChecks {
+		out[id] = fn(c)
+	}
+	return out
+}
+
+// RunAll runs every mechanical check plus the RP-1/RP-5 meta-checks, in the layered pipeline
+// (mechanical checks -> meta-checks -> exceptions -> baseline -> dedupe). Used by both the CLI
+// and the self-test driver.
+func RunAll(c *Ctx, cfg Config) (findings []Finding, naRules []string) {
+	byRule := RunMechanicalChecks(c)
+	if cfg.QueriesDir == "" {
+		naRules = append(naRules, "CA-18")
+	}
+	var all []Finding
+	for _, fs := range byRule {
+		all = append(all, fs...)
+	}
+	all = append(all, CheckRP1RingRegistry(c)...)
+	all = append(all, CheckRP5WiringModule(c)...)
+	all = DedupeFindings(all)
+
+	kept, stale := ApplyExceptions(all, cfg.ArchExceptions)
+	baselinePath := ""
+	if cfg.BaselineFile != "" {
+		baselinePath = filepath.Join(c.RepoRoot, cfg.BaselineFile)
+	}
+	newViolations, resolved := ApplyBaseline(kept, baselinePath)
+	findings = append(findings, newViolations...)
+	findings = append(findings, stale...)
+	findings = append(findings, resolved...)
+	return findings, naRules
+}

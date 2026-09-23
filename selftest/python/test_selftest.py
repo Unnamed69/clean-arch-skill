@@ -1,0 +1,226 @@
+"""Self-test for `templates/python/tests/architecture/arch_checks.py`.
+
+Not copied into projects (`SKILL.md` deliverable list, item 4) — this is the skill's OWN test
+suite proving the checks tool is correct before it ever reaches a project.
+
+One tiny fixture per mechanical rule + per meta-check lives in `fixtures/<name>/app/...`. Each
+fixture is the shared boilerplate (every ring populated with an inert file, so RP-1's
+"ring matched no files" and RP-5's "wiring module missing" never fire as NOISE) plus exactly one
+injected violation — so asserting the exact rule-id set a fixture produces is a real isolation
+proof, not a coincidence of what else happened to be in the tree.
+
+`fixtures/clean_ok/` and the template itself (`templates/python/`) are the negative control: zero
+findings.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]  # .../clean-arch
+ARCH_DIR = REPO_ROOT / "templates" / "python" / "tests" / "architecture"
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+
+sys.path.insert(0, str(ARCH_DIR))
+from arch_checks import (  # noqa: E402
+    MECHANICAL_CHECKS,
+    Config,
+    Ctx,
+    Finding,
+    _has_any_ring,
+    _smell_scan,
+    apply_baseline,
+    apply_exceptions,
+    check_rp1_ring_registry,
+    check_rp5_wiring_module,
+)
+
+
+def run_all(root: Path, config: Config | None = None) -> list[Finding]:
+    config = config or Config()
+    ctx = Ctx(root, config)
+    findings: list[Finding] = []
+    for fn in MECHANICAL_CHECKS.values():
+        result = fn(ctx)
+        if result:
+            findings += result
+    findings += check_rp1_ring_registry(ctx)
+    findings += check_rp5_wiring_module(ctx)
+    kept, stale = apply_exceptions(findings, config.arch_exceptions)
+    new, resolved = apply_baseline(kept, root / config.baseline_file)
+    return new + stale + resolved
+
+
+def rule_ids(findings: list[Finding]) -> set[str]:
+    return {f.rule_id for f in findings}
+
+
+# ---- one fixture per mechanical rule: exactly that rule id, nothing else ----
+
+MECHANICAL_FIXTURES = {
+    "ca01_dependency_rule": "CA-01",
+    "ca03_utils_bottom": "CA-03",
+    "ca05_no_constructor": "CA-05",
+    "ca06_free_function": "CA-06",
+    "ca09_service_locator": "CA-09",
+    "ca10_import_guard": "CA-10",
+    "ca11_tuple_port": "CA-11",
+    "ca12_getattr_fallback": "CA-12",
+    "ca13_nullable_collaborator": "CA-13",
+    "ca15_wiring_await": "CA-15",
+    "ca16_handler_imports_port": "CA-16",
+    "ca17_while_true": "CA-17",
+}
+
+
+@pytest.mark.parametrize("fixture_name,expected_rule", sorted(MECHANICAL_FIXTURES.items()))
+def test_fixture_yields_exactly_its_rule(fixture_name: str, expected_rule: str) -> None:
+    found = run_all(FIXTURES / fixture_name)
+    assert rule_ids(found) == {expected_rule}, (
+        f"expected only {expected_rule}, got {[(f.rule_id, f.path, f.line) for f in found]}"
+    )
+
+
+def test_clean_fixture_yields_nothing() -> None:
+    assert run_all(FIXTURES / "clean_ok") == []
+
+
+def test_the_template_itself_yields_nothing() -> None:
+    """The clean fixture required by the packet brief: the template project this skill ships is
+    itself the positive proof that a from-scratch `init` starts with zero findings."""
+    template_root = REPO_ROOT / "templates" / "python"
+    findings = run_all(template_root)
+    assert findings == [], [(f.rule_id, f.path, f.line, f.what) for f in findings]
+
+
+# ---- meta-checks ----
+
+
+def test_rp1_unknown_top_level_package() -> None:
+    found = run_all(FIXTURES / "rp1_unknown_package")
+    assert rule_ids(found) == {"RP-1"}
+    assert any("rogue" in f.what for f in found)
+
+
+def test_rp1_empty_ring() -> None:
+    found = run_all(FIXTURES / "rp1_empty_ring")
+    assert rule_ids(found) == {"RP-1"}
+    assert any("matched no files" in f.what for f in found)
+
+
+def test_rp3_stale_exception() -> None:
+    config = Config(
+        arch_exceptions=[
+            {"rule": "CA-05", "path": "app/domain/nonexistent.py", "reason": "made up", "owner": "nobody"}
+        ]
+    )
+    found = run_all(FIXTURES / "rp3_stale_exception", config)
+    assert rule_ids(found) == {"RP-3"}
+
+
+def test_rp4_baseline_resolved_entry_must_be_removed() -> None:
+    found = run_all(FIXTURES / "rp4_baseline")
+    assert rule_ids(found) == {"RP-4"}
+    assert any("resolved" in f.what for f in found)
+
+
+def test_rp4_baseline_suppresses_a_still_present_violation() -> None:
+    """The other half of the ratchet: an entry that STILL matches a current finding must be
+    suppressed from the report entirely (not a FAIL, not an RP-4 either)."""
+    config = Config()
+    ctx = Ctx(FIXTURES / "ca05_no_constructor", config)
+    findings = MECHANICAL_CHECKS["CA-05"](ctx)
+    assert findings, "fixture must actually contain a CA-05 violation"
+    baseline = FIXTURES / "ca05_no_constructor" / config.baseline_file
+    baseline.write_text(findings[0].key + "\n", encoding="utf-8")
+    try:
+        new, resolved = apply_baseline(findings, baseline)
+        assert new == []
+        assert resolved == []
+    finally:
+        baseline.unlink()
+
+
+def test_rp5_missing_wiring_module() -> None:
+    found = run_all(FIXTURES / "rp5_missing_wiring")
+    assert rule_ids(found) == {"RP-5"}
+
+
+# ---- unlayered mode ----
+
+
+def test_unlayered_fixture_has_no_ring_directories() -> None:
+    ctx = Ctx(FIXTURES / "unlayered", Config())
+    assert _has_any_ring(ctx) is False
+
+
+def test_unlayered_smell_scan_finds_the_seeded_smells() -> None:
+    ctx = Ctx(FIXTURES / "unlayered", Config())
+    found = _smell_scan(ctx)
+    ids = rule_ids(found)
+    # every shape seeded in fixtures/unlayered/app/service.py must show up under its rule id
+    assert {"CA-05", "CA-06", "CA-08", "CA-10", "CA-12", "CA-17"} <= ids, ids
+
+
+def test_layered_fixture_is_not_treated_as_unlayered() -> None:
+    ctx = Ctx(FIXTURES / "clean_ok", Config())
+    assert _has_any_ring(ctx) is True
+
+
+def test_lone_utils_dir_is_not_treated_as_layered() -> None:
+    """Part A regression: a vibe-coded repo with only `app/utils/` (plus unrelated `routes/`,
+    `db/` dirs that are NOT registered rings) must run smell-scan mode, not be misread as
+    layered — that used to flood RP-1 "ring matched no files" / unknown-package findings for
+    every unregistered top-level dir."""
+    ctx = Ctx(FIXTURES / "unlayered_lone_utils", Config())
+    assert _has_any_ring(ctx) is False
+
+
+def test_lone_utils_smell_scan_has_no_rp1_and_dedupes_ca09() -> None:
+    ctx = Ctx(FIXTURES / "unlayered_lone_utils", Config())
+    found = _smell_scan(ctx)
+    ids = rule_ids(found)
+    assert "RP-1" not in ids
+    # app/routes/a.py:4 (`return request.app.state.pool`) matches two service-locator patterns
+    # (`request\.app` and `app\.state`) — must be reported once, not twice.
+    ca09_hits = [f for f in found if f.rule_id == "CA-09" and f.path.endswith("routes/a.py") and f.line == 4]
+    assert len(ca09_hits) == 1, ca09_hits
+
+
+# ---- CLI contract (subprocess, exercises argparse + exit codes + --format json) ----
+
+
+def _run_cli(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(ARCH_DIR / "arch_checks.py"), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_cli_exits_1_on_a_violating_fixture() -> None:
+    result = _run_cli("--root", str(FIXTURES / "ca06_free_function"))
+    assert result.returncode == 1
+    assert "CA-06" in result.stdout
+
+
+def test_cli_exits_0_on_the_clean_fixture() -> None:
+    result = _run_cli("--root", str(FIXTURES / "clean_ok"))
+    assert result.returncode == 0
+    assert "FAIL" not in result.stdout  # the CA-18 "N/A, not adopted" line is expected and fine
+
+
+def test_cli_reports_unlayered_header_and_json_format() -> None:
+    result = _run_cli("--root", str(FIXTURES / "unlayered"), "--format", "json")
+    assert result.returncode == 1
+    # unlayered --format json prints ONE pretty-printed JSON object: {"header", "findings"}.
+    import json
+
+    body = json.loads(result.stdout)
+    assert body["header"].startswith("unlayered: smell scan")
+    assert body["findings"]

@@ -1,0 +1,253 @@
+# Clean Architecture rulebook
+
+Single source of truth. Every other file in this skill cites rules by id (`CA-05 constructor-injection`).
+Idiom mapping (how "port interface", "named immutable record", "Null Object" are spelled in a
+language) lives in `lang/<lang>.md`; the concrete check for each Tripwire lives there too.
+
+Provenance: `R1…R10` are the rules of the chat-v2 refactor (plan `260920-1535-class-based-di-refactor`
+§0 + commit `457b3ecd`); `P1` is its predecessor plan (`260918-1103-clean-architecture-refactor`,
+the vibe-coded smell list); `L` is a `docs/lessons-learned.md` entry. R5–R10 were each found by a
+review AFTER the refactor was declared done — this rulebook exists so they land on day one.
+
+## Layer map (rings)
+
+Inner → outer. An arrow means "may import". Nothing imports outward.
+
+```
+utils            ring 0  stdlib only; generic pure helpers, one category per file
+  ↑
+domain           ring 1  entities + rules (pure). stdlib + utils (+ one validation lib if decided)
+  ↑
+use_cases        ring 2  interactors; ports/ (interfaces + the records crossing them);
+  ↑                      dto/ (what handlers get back); config (immutable value records); errors
+  ├──────────────┐
+interfaces       infrastructure            ring 3, SIBLINGS: neither imports the other
+ (handlers,       ├ providers/     open a service, own lifecycle, sole readers of settings + SDKs
+  guards,         ├ repositories/  implement ports over providers; build port records
+  mappers)        ├ <generated>/   generated query code (sibling of providers)
+                  └ drivers        timers / schedulers / queue consumers calling inward
+  ↑              ↑
+bootstrap        ring 4  composition root: wire() + Container(start/aclose) + Server
+  ↑
+main             entry point: build settings once, hand them to Server, run
+```
+
+Directory names are the contract: every check discovers code by ring directory
+(`references/enforcement-and-hooks.md` §Convention over registration).
+
+## Severity (audit ranking)
+
+| Class | Meaning | Rules |
+|---|---|---|
+| S1 structural | wrong dependency direction or hidden wiring; spreads with every copy | CA-01 CA-02 CA-07 CA-09 CA-15 CA-16 |
+| S2 silent-corruption | turns a mis-wire into a wrong value instead of a crash | CA-10 CA-11 CA-12 CA-13 CA-14 |
+| S3 shape | makes code untestable or unreviewable, no wrong value yet | CA-03 CA-04 CA-05 CA-06 CA-08 CA-17 |
+| S4 recommended | adopt when the project has the trigger (SQL, test-support helpers) | CA-18 CA-19 |
+
+## Provenance table
+
+| Id | Name | From | Tripwire kind |
+|---|---|---|---|
+| CA-01 | dependency-rule | P1 | import-contract |
+| CA-02 | framework-free-core | P1 | import-contract |
+| CA-03 | utils-at-the-bottom | R3 §1 ring 0 | import-contract |
+| CA-04 | ports-owned-inward | P1 ("no ports") | import-contract + review |
+| CA-05 | constructor-injection | **R1** | AST + review |
+| CA-06 | no-free-functions | **R3** | AST |
+| CA-07 | providers-and-repositories | **R2** | import-contract |
+| CA-08 | config-as-values | P1 ("settings read everywhere") | import-contract |
+| CA-09 | no-service-locator | P1, plan-2 §5 | grep/AST |
+| CA-10 | fail-loud-boot | P1, L (import guards) | grep/AST |
+| CA-11 | named-port-shapes | **R4** | AST |
+| CA-12 | read-ports-directly | **R5** | AST |
+| CA-13 | null-object-not-null | **R6** | AST |
+| CA-14 | probe-through-ports | **R7** | AST |
+| CA-15 | composition-root-wires | **R8** | AST |
+| CA-16 | handlers-take-interactors | **R9** | import-contract |
+| CA-17 | drivers-outside-use-cases | **R10** | AST |
+| CA-18 | queries-outside-code (recommended) | plan-2 §4.3 | grep/AST |
+| CA-19 | support-helpers-typechecked (recommended) | L (P3 drift) | type-check |
+
+---
+
+## CA-01 dependency-rule
+
+- **Rule:** source dependencies point inward along the layer map; `interfaces` and `infrastructure` are siblings that never import each other.
+- **Why:** chat-v2's indexer use case imported the concrete gateway, LLM and OpenSearch clients and *constructed* the LLM client inline; routers imported `asyncpg` to map errors and ran SQL in the health route.
+- **Smell:** an import of an outer ring from an inner one; a use case naming a concrete adapter class; a handler importing a DB driver.
+- **Fix:** declare a port in `use_cases/ports/` from the call site's needs (CA-04), implement it in `infrastructure/repositories/`, inject it (CA-05).
+- **Tripwire:** import-contract — a layers contract over the ring directories, run inside the unit suite (no cache).
+- **Scope:** all hand-written source. Type-only imports may be excluded if the tool supports it (they carry no runtime edge).
+
+## CA-02 framework-free-core
+
+- **Rule:** `domain` and `use_cases` import only stdlib, `utils`, in-project inner rings, and an explicit short allow-list (e.g. one validation library, decided once).
+- **Why:** P1 decision 1: web framework, DB drivers, HTTP clients, YAML, ML libs and settings loaders never enter the core; that is what makes interactors testable with fakes.
+- **Smell:** a web-framework exception raised from a use case; a driver type in a port signature.
+- **Fix:** translate at the adapter: the repository catches driver errors and raises a port error from `use_cases/errors`; the handler maps port errors to transport codes.
+- **Tripwire:** import-contract, expressed as an ALLOW-list (stdlib + project + listed libs), not a growing deny-list. New lib = a registration point.
+- **Scope:** `domain/`, `use_cases/` (`utils/` is stricter — stdlib only — under CA-03).
+
+## CA-03 utils-at-the-bottom
+
+- **Rule:** `utils` is ring 0: stdlib only, imports no project ring, one category per file (`text`, `collections`, `timing`, `redaction`…).
+- **Why:** chat-v2 had four private copies of the same dedupe helper and two `_ms` timers; moving them to ring 0 let every ring share one copy without creating an upward edge.
+- **Smell:** duplicated private helpers across rings; a `utils` file importing a domain type; a `helpers.py` grab-bag.
+- **Fix:** move the pure generic helper to `utils/<category>`; anything that needs a domain type is a method on that type instead.
+- **Tripwire:** import-contract — `utils` forbidden from importing every project ring and every third-party lib.
+- **Scope:** `utils/`.
+
+## CA-04 ports-owned-inward
+
+- **Rule:** a use case reaches the outside world only through a port interface declared in `use_cases/ports/`; the port module owns every record that crosses it; use cases return DTOs (not domain entities) to handlers.
+- **Why:** P1: orchestrators took `pool, embedder, settings, os_client` as untyped positionals; the only interface was `Embedder`; tests faked the DB driver by pattern-matching SQL fragments. Later a domain entity leaked into a wire DTO and had to be mirrored as `IndexRunDto`.
+- **Smell:** untyped collaborator params; fakes that parse SQL; an entity returned straight to the transport.
+- **Fix:** derive each port's methods from today's call sites (not from the backend's API); put the records beside the port; map entity→DTO in the interactor. A concept two ports share, and a domain rule also consumes, is a domain entity (chat-v2 `ScoredHit`).
+- **Tripwire:** import-contract covers "use cases never import infrastructure" (via CA-01); port-as-parameter-type and DTO mapping are review-only (no cheap mechanical proof).
+- **Scope:** `use_cases/`.
+
+## CA-05 constructor-injection
+
+- **Rule:** every component is a class (Go: a struct with a `NewX` constructor) that receives every collaborator through its constructor and never constructs a collaborator itself.
+- **Why:** R1. Monkeypatch seams (`build_objects=…`, `fuse=…`, module-level factory names patched by tests) were how chat-v2 tested; constructor kwargs replaced all of them.
+- **Smell:** `SomeService()` inside a constructor or method; a module-level factory a test must patch; a class with no constructor that still has collaborators.
+- **Fix:** add the collaborator as a constructor parameter; the composition root builds it. Rule classes with no collaborators take tunables as constructor args with defaults. I/O providers: constructor stores config + injected client factory; `open()`/`aclose()` do the async work (no await in a constructor). Tolerated: a PRIVATE per-call state object built inside a method (chat-v2 `_BuildRun`, `_CallBudget`) — list it as a tolerated exception.
+- **Tripwire:** AST — every class either declares a constructor or is declarative (record, interface, exception, settings model). "Constructs no collaborator" is review-only (a soft heuristic may warn).
+- **Scope:** all hand-written source; generated code exempt. **Value vs collaborator:** a value (a compiled snapshot, a config number, a request) may be passed per call and is not injected; a collaborator (something you delegate to) is.
+
+## CA-06 no-free-functions
+
+- **Rule:** no free (module/package-level) function does I/O or holds state. Free functions are only: pure helpers in `utils/`, constructors (`NewX`), and the single entry point. Everything else is a method; internal-only helpers are private methods; constants live on the class that owns the concept.
+- **Why:** R3. chat-v2's `dependencies.py` was a set of module functions smuggling wiring past DI; a module-level `app = create_app()` forced a service locator.
+- **Smell:** module-level `def` outside `utils`; a package-level function taking a DB handle; module globals holding clients.
+- **Fix:** fold into the owning class as a method (public if tested/used outside, private otherwise); generic pure logic → `utils/<category>`.
+- **Tripwire:** AST — top-level function definitions outside `utils/`, generated dirs, and the entry point fail. Go: package-level `func` outside `utils` that is not `NewX`/`main` fails; package-level `var` holding a non-constant fails.
+- **Scope:** all hand-written source.
+
+## CA-07 providers-and-repositories
+
+- **Rule:** infrastructure splits in two. **Providers** open a service (pool, search cluster, HTTP client, model, file tree), own its lifecycle (`open`/`aclose`), and are the only code that reads settings or imports an SDK/driver. **Repositories** implement ports over providers and build port records; they import no settings and no driver.
+- **Why:** R2. Before the split, adapters read ~45 settings fields and drove clients directly. During the split, error classes placed in provider modules dragged `httpx`+`Settings` into repositories through a TRANSITIVE import (lesson D13); the tempting "allow indirect imports" flip would have deleted the rule.
+- **Smell:** a repository importing an HTTP/DB library; a repository reading settings; an adapter that both opens a pool and parses rows.
+- **Fix:** split the class along transport vs parse. Types both halves need at runtime (errors, driver-free DTOs) live in a driver-free sibling module (`providers/<tech>/<tech>_error`), re-exported by the provider. Type-only imports behind the language's type-only import form.
+- **Tripwire:** import-contract — layers `repositories → providers | generated`; `repositories` and `interfaces` allowed only stdlib + project + an allow-list (transitive).
+- **Scope:** `infrastructure/`.
+
+## CA-08 config-as-values
+
+- **Rule:** settings are loaded once by the entry point, read only by providers and the composition root, and reach inner rings as immutable config records (`RetrievalConfig`, `SweepConfig`…) declared in `use_cases/config`.
+- **Why:** P1: ~45 direct settings reads outside the composition root, plus a scheduler reading `os.environ` at tick time; a cached global `get_settings()` existed only because routers re-read it.
+- **Smell:** settings object imported in a use case; env reads outside providers; a cached settings singleton.
+- **Fix:** `Settings` gains one method per config record; the composition root passes records; a runtime-togglable flag becomes an injected callable/port.
+- **Tripwire:** import-contract — the settings module is forbidden for every ring except providers, bootstrap, main.
+- **Scope:** all rings.
+
+## CA-09 no-service-locator
+
+- **Rule:** components get dependencies from their constructor only; nothing fetches them from a framework state bag, global container, or registry at call time.
+- **Why:** P1: seven objects stuffed onto `app.state`, routers fetching with `getattr(state, …, None)`. Plan-1 kept it as `dependencies.py` + `TYPE_CHECKING` import trick; plan-2 had to delete it — a whole detour.
+- **Smell:** `app.state`, `request.app.…`, `container.get(…)`, `ctx.Value(key)` for services, DI-framework resolve calls outside the composition root.
+- **Fix:** handlers are classes built by the composition root with their interactors; the server mounts `handler.router()`.
+- **Tripwire:** grep/AST — the language's state-bag spellings anywhere in source, zero allow-list.
+- **Scope:** all hand-written source.
+
+## CA-10 fail-loud-boot
+
+- **Rule:** a missing module, missing required config, or unreachable required backend is a boot failure. No import-error guards, no stub fallbacks, no degraded mode unless the product explicitly specifies one.
+- **Why:** P1/L: four staged-delivery `try/except ImportError` guards plus a duplicate stub client meant a rename would boot a service answering `/healthz` 200 with indexing, gloss expansion and the real client all off.
+- **Smell:** `except ImportError`; `try { require(...) } catch`; a `log.warning("disabled until …")` return-None path; a fallback client.
+- **Fix:** delete the guard in the same change that lands the module; validate required config before constructing anything (CA-15).
+- **Tripwire:** grep/AST — import-guard spellings under source (Go: compile already fails; check for build-tag stubs instead, see `lang/go.md`).
+- **Scope:** all hand-written source.
+
+## CA-11 named-port-shapes
+
+- **Rule:** a port method takes and returns bare scalars or named immutable records — never an anonymous tuple/positional pair — on the way in and the way out.
+- **Why:** R4. `Embedder.embed_docs(list[tuple[str,str]])`: swapping `(title, search_text)` embeds every title as its body with no error, only worse retrieval. The rule first covered 3 Postgres ports via a file allow-list; widened later to every port by scanning the directory.
+- **Smell:** tuple/array-tuple types in port signatures; `counts, versions = port.x()`; generated `*Row` types leaking through a port.
+- **Fix:** a record named after its meaning (no `Row` suffix) in the port module; repository maps once (`_to_<model>`).
+- **Tripwire:** AST — every interface method under `use_cases/ports/` (sync and async, keyword-only params included); tuple types fail. Scans the directory, not a list.
+- **Scope:** ports only. Domain-internal shapes between two rule classes, and an adapter speaking its SDK's required shape, are out of scope.
+
+## CA-12 read-ports-directly
+
+- **Rule:** a ring that owns a contract reads it directly; if an attribute is worth reading, it is declared on the port.
+- **Why:** R5. `getattr(embedder, "model_name", "unknown")` in seven places: `"unknown"` was written to the run log, served on health, and compared to decide vector reuse — silent re-embed or silent wrong reuse instead of a crash.
+- **Smell:** reflective read with a literal name and a default (`getattr(x,"a",d)`, `x?.a ?? d` on a port-typed value, `reflect`/type-assert-with-fallback on an interface you own).
+- **Fix:** declare the member on the port, read it directly, assert every implementation conforms (a conformance test per port).
+- **Tripwire:** AST — literal-name reflective read with default in `domain/`, `use_cases/`, `bootstrap/`. A computed name stays legal.
+- **Scope/exemptions:** `infrastructure/` exempt — adapters face third-party surfaces they do not own; hedging there is correct.
+
+## CA-13 null-object-not-null
+
+- **Rule:** a collaborator is never nullable. A switchable feature ships a Null Object implementing the port (returning the EMPTY value), and the one branch that reads the switch lives in the composition root.
+- **Why:** R6. `ReindexGame(expand: ExpandDocuments | None)` leaked a deployment flag two rings in, and the caller answered what OFF means — the literal `"off"` fed into the corpus identity hash. Same shape had spread to three more constructors and four nullable container fields before anyone named it.
+- **Smell:** nullable constructor param typed as a port/class; `if self._x is not None:` around a collaborator call; a container field that is `None` when a flag is off.
+- **Fix:** `NoX` next to the port (zero-field immutable record), required param, flag read once in the composition root. An empty value type (`AliasMap()`) is its own Null Object.
+- **Tripwire:** AST — nullable-annotated constructor params in `domain/`, `use_cases/`, `interfaces/`, `bootstrap/`; structural match (not substring: `Callable[[], None]` is fine). Zero allow-list.
+- **Scope/exemptions:** constructors only — a nullable VALUE param on a regular method is legal. `infrastructure/` exempt: `client: SDKClient | None = None` is an adapter's test seam.
+
+## CA-14 probe-through-ports
+
+- **Rule:** the composition root drives provider LIFECYCLE (`open`/`aclose`) and asks every question about what a backend contains or answers through the port the use cases use.
+- **Why:** R7. A boot probe `await opensearch.cluster_health()` accepted any status while `SearchIndex.health()` called red unhealthy — a red cluster booted logging `opensearch ready: status=red` while `/healthz` said degraded.
+- **Smell:** composition root calling a provider method that no port declares.
+- **Fix:** construct the adapter before the probe (construction opens nothing) and call the port method.
+- **Tripwire:** AST, name-based — {public provider methods} − {names any port declares, incl. interface data members} − {lifecycle pair}; any call to a survivor in `bootstrap/` fails. The test asserts the original offender is still in the derived set, so a rename cannot hollow it out.
+- **Scope:** `bootstrap/`.
+
+## CA-15 composition-root-wires
+
+- **Rule:** the composition root WIRES; it never WORKS. `wire()` is synchronous, constructs the whole graph, opens nothing, fetches nothing. Phase two is `Container.start()`: probe once through the port (CA-14) BEFORE opening, then open providers in boot order. `Container.aclose()` closes in reverse. The entry point is `wire()` → `try start() … finally aclose()`, so teardown exists before anything is open. Remote state is never compiled into the graph — it goes behind a port that can be asked again (TTL).
+- **Why:** R8. `ContainerBuilder.build()` was async and did four network round trips while constructing: no test could build the graph; `providers` was a local list, so a failing probe left an open pool with no `Container` in existence to close it; the glossary was compiled once and frozen for process lifetime (one bad second at boot → zero aliases forever, silently). Plan-2 itself had specified that async `build()` — the plan encoded the bug.
+- **Smell:** `async`/`await`/blocking I/O in the wiring module; a provider opened before the object that closes it exists; a remote document parsed into a long-lived field during boot.
+- **Fix:** split `build()` into `wire()` + `Container.start()`; every provider implements the lifecycle pair (no-op `open()` if its client is lazy); remote snapshot → `XSource.current()` port + interactor with TTL, single-flight, never-blank-on-empty-refresh.
+- **Tripwire:** AST — no await/async (Go: no network/`Open`/`Ping` call; see lang file) in the wiring module; no remote-compile call under `bootstrap/`. Behaviour tests: wire with no live dependency; a failed start closes every provider it opened.
+- **Scope:** wiring module (await ban); all of `bootstrap/` (remote-compile ban). `start()`/`serve()` await by design — wiring is construction, starting is lifecycle.
+
+## CA-16 handlers-take-interactors
+
+- **Rule:** a handler/controller depends on interactors (use cases), never on a port. A driver it merely triggers (scheduler, queue) is allowed.
+- **Why:** R9. `InternalHandler(scheduler, search_index, guard)` probed the port inline: transport knew the port shape, any admin action could mutate the index bypassing the application layer, and its test double was a whole five-method port. The layers contract could not see it — ports live inside `use_cases`, which interfaces may import.
+- **Smell:** a port type in a handler constructor; policy (`try/except` + health branch) in a handler method whose only job is a status code.
+- **Fix:** add the missing interactor (`CheckIndexReadiness.execute() -> bool`); the handler maps its answer to a status.
+- **Tripwire:** import-contract — `interfaces` forbidden from importing `use_cases/ports` DIRECTLY (indirect via an interactor allowed — that is the design).
+- **Scope:** `interfaces/`. Composition root exempt by definition.
+
+## CA-17 drivers-outside-use-cases
+
+- **Rule:** a use case is invoked; it never decides when it runs. Timers, schedulers, polling loops and queue consumers are drivers in `infrastructure/` that call the interactor inward.
+- **Why:** R10. `IndexScheduler._loop` (`while True` + sleep) lived in `use_cases/`; the file was already named `index_sweep_coordinator` while the class was `IndexScheduler` — the mismatch was the finding. Fix was a SPLIT (timer out, guard/policy in), not a move: a wholesale move breaks CA-01 because a handler calls the policy half.
+- **Smell:** unbounded loop, `sleep(interval)`, ticker, cron parsing, or task cancellation in `use_cases/`; a class whose name says "scheduler" while its file says "coordinator".
+- **Fix:** `PeriodicXDriver` in infrastructure owns start/stop/loop/interval and calls `tick()`; interval config moves to the driver; the interactor keeps the one-at-a-time guard and results.
+- **Tripwire:** AST — infinite-loop form (`while True`, `for {}`, `setInterval`) under `use_cases/`. Bounded retry backoff inside one operation stays legal.
+- **Scope:** `use_cases/`.
+
+## CA-18 queries-outside-code (recommended)
+
+- **Rule:** when the project talks SQL, every statement is a named query in a `.sql` file compiled to typed code by a generator (sqlc or equivalent); hand-written source holds no SQL text. The driver codec and the generated converter never both (de)serialise a value.
+- **Why:** plan-2 §4.3: SQL string constants and fakes that pattern-matched SQL fragments; later the driver jsonb codec + generator converter double-encoded (lesson).
+- **Smell:** SQL keywords in string literals; test fakes matching SQL substrings.
+- **Fix:** queries dir + generator config; repositories call generated methods; the generated dir is registered as generated (exempt from hand-written checks); a "generated code is current" diff check in the suite.
+- **Tripwire:** grep/AST — SQL keywords in string literals outside the generated dir; generator diff exits 0.
+- **Scope:** adopt only if the project uses SQL. Tolerated: migration-runner bookkeeping, listed as exceptions.
+
+## CA-19 support-helpers-typechecked (recommended)
+
+- **Rule:** test-support helpers that only integration tests execute are type-checked inside the unit suite.
+- **Why:** L: a constructor gained a required param; the integration-only container helper kept the old arity and stayed broken for three packets because nothing in the unit suite executed it.
+- **Smell:** `tests/support/` builders only called under an integration marker.
+- **Fix:** a unit test runs the type checker over the support dir and fails on call-arity / missing-attribute errors only.
+- **Tripwire:** type-check (Go/TS: the compiler already covers this when support code is in the build; see lang file).
+- **Scope:** test support code.
+
+---
+
+## Tripwire hygiene (applies to every check above)
+
+- A tripwire lands in the SAME commit as its rule.
+- Scan by ring directory glob; assert the glob matched ≥1 file (a moved directory must fail, not pass empty).
+- A derived guard set asserts it still contains the original offender (CA-14 pattern).
+- Mutation-verify once: re-introduce the original offender, see it fail naming `file:line`, revert.
+- Failure message states the rule id, the offender `file:line`, and the fix in one line.
+- Allow-lists default to empty; each entry carries a reason + owner; an entry that no longer matches anything fails ("delete this exception").

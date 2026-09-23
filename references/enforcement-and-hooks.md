@@ -1,0 +1,80 @@
+# Enforcement, registration points, and hook install
+
+How the rules in `references/rules.md` are checked, what (little) must be registered for a check to
+see new code, and the protocol for installing any hook or CI job. Concrete commands per language:
+`lang/<lang>.md` §Checks.
+
+## Convention over registration
+
+Every check discovers code by **ring directory** (a glob over `domain/`, `use_cases/`,
+`use_cases/ports/`, `interfaces/`, `infrastructure/providers/`, `infrastructure/repositories/`,
+`bootstrap/`, `utils/`), never by a per-file or per-class list.
+
+- A new component inside an existing ring needs **zero config**: the next run scans it.
+- Third-party restrictions are **allow-lists** per ring ("repositories import only stdlib +
+  in-project modules + `<allowed list>`"), not a deny-list that must grow with every new SDK.
+- Generated code is exempt by directory, not by file.
+- Every scan asserts its glob matched ≥1 file, so a moved ring fails instead of passing empty.
+
+## Registration points
+
+The finite list of edits that DO touch check config. Every one fails LOUDLY when forgotten — none
+leaves code silently unchecked.
+
+| Id | Trigger | File to edit | What fails if you forget |
+|---|---|---|---|
+| RP-1 | New ring or new top-level package/dir under the source root | the ring registry (`ARCH_RINGS` in the arch test / layers contract config — path in `lang/<lang>.md`) | `test_every_top_level_package_is_a_registered_ring`: `unknown package '<x>' under <src>; register it as a ring in <file> (RP-1)` |
+| RP-2 | A restricted ring (domain, use_cases, utils, repositories, interfaces) imports a third-party lib not on its allow-list | the per-ring allow-list in the same config, entry with reason comment | `ring '<r>' imports '<lib>' (not allowed); add it to <file> with a reason, or move the import to a provider (RP-2)` |
+| RP-3 | A tolerated exception to a rule (e.g. a private per-call state class under CA-05, migration bookkeeping SQL under CA-18) | `ARCH_EXCEPTIONS` (one table: rule id, `path[:symbol]`, reason, owner) | the rule's tripwire fails as usual; a stale entry fails: `exception <rule> <path> matches nothing; delete it (RP-3)` |
+| RP-4 | Refactor only: existing violations at ratchet start | `arch-baseline` file (generated, rule id + `path:symbol`, no line numbers) | a NEW violation fails; a FIXED violation still listed fails: `baseline entry resolved; remove it (RP-4)` — shrink-only |
+| RP-5 | Wiring module renamed/moved (CA-15 scans it by path) | `WIRING_MODULE` constant in the arch test | `wiring module not found at <path>; update WIRING_MODULE (RP-5)` |
+| RP-6 | New generated-code directory | `GENERATED_DIRS` in the arch test | hand-written-code checks fire on the generated files (loud, obvious) |
+
+Nothing else is a registration point. If a proposed check would need a per-component edit, redesign
+it to glob a ring directory instead.
+
+## Where checks run
+
+1. **Primary — the normal test suite.** Arch tests live in the unit suite (`tests/unit/test_architecture.*` or the lang equivalent). No hook needed; `<test command>` alone goes red. Import contracts run with no cache.
+2. **Optional — pre-commit hook.** Runs the arch tests only (fast, seconds). Opt-in.
+3. **Optional — CI job.** Runs the full audit (arch tests + import contracts + type-check of support helpers + generator diff). Opt-in.
+4. **Optional — Claude Code hook** (settings.json, e.g. after edits under the source root). Install only through the `update-config` skill, same protocol below.
+
+## Install protocol (every mode, every hook/CI job)
+
+Never auto-install. In order:
+
+1. Fill in and show the user the warning block below, verbatim apart from the `<…>` fields.
+2. Ask with `AskUserQuestion`: options "Install pre-commit hook", "Install CI job", "Install both", "Skip — tests only".
+3. Install exactly what was chosen. Nothing when skipped.
+4. Record the decision (choice, date, files written, uninstall command) in the project's `docs/architecture.md` §Enforcement decisions.
+
+Done when: the decision row exists in `docs/architecture.md`, and — if something was installed — one run of it passed.
+
+### Warning block (show verbatim)
+
+```
+ARCHITECTURE CHECK INSTALL — please read before approving
+
+What will be installed:
+  <pre-commit: .git/hooks/pre-commit | .pre-commit-config.yaml entry | lefthook/husky entry>
+  <CI: .github/workflows/architecture.yml | .gitlab-ci.yml job>
+What it runs:
+  <exact command, e.g. uv run pytest tests/unit/test_architecture.py -q>
+How long:
+  <measured seconds on this repo>  (pre-commit runs on every commit)
+
+You will need to edit check config ONLY at these registration points:
+  RP-1 new ring / top-level package      -> <ring registry file>
+  RP-2 third-party lib in a restricted ring -> <allow-list file>
+  RP-3 tolerated exception (reason+owner) -> <exceptions file>
+  RP-4 ratchet baseline (refactor only, shrink-only) -> <baseline file>
+  RP-5 wiring module moved               -> <arch test file>
+  RP-6 new generated-code directory      -> <arch test file>
+A new component inside an existing ring needs NO config.
+Forgetting a registration point fails the check loudly with the file to edit.
+
+Bypass once:   git commit --no-verify     (CI still runs if installed)
+Uninstall:     <rm .git/hooks/pre-commit | remove the entry from <config> | delete <workflow file>>
+The same checks always run in the normal test suite regardless of this choice.
+```
