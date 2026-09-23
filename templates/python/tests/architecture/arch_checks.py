@@ -420,7 +420,11 @@ def check_ca_04(ctx: Ctx) -> list[Finding]:
 # =====================================================================================
 
 _DECLARATIVE_ROOTS = frozenset(
-    {"BaseModel", "BaseSettings", "Protocol", "Exception", "RuntimeError", "ValueError"}
+    {
+        "BaseModel", "BaseSettings", "Protocol", "TypedDict", "NamedTuple",
+        "Enum", "IntEnum", "StrEnum", "Flag", "IntFlag",
+        "Exception", "RuntimeError", "ValueError",
+    }
 )
 
 
