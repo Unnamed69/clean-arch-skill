@@ -81,7 +81,7 @@ Directory names are the contract: every check discovers code by ring directory
 
 ## CA-02 framework-free-core
 
-- **Rule:** `domain` and `use_cases` import only stdlib, `utils`, in-project inner rings, and an explicit short allow-list (e.g. one validation library, decided once).
+- **Rule:** `domain` and `use_cases` import only stdlib, `utils`, in-project inner rings, the everywhere-allowed libraries (`references/enforcement-and-hooks.md` §Everywhere-allowed libraries; Python default `pydantic`), and an explicit short per-ring allow-list.
 - **Why:** P1 decision 1: web framework, DB drivers, HTTP clients, YAML, ML libs and settings loaders never enter the core; that is what makes interactors testable with fakes.
 - **Smell:** a web-framework exception raised from a use case; a driver type in a port signature.
 - **Fix:** translate at the adapter: the repository catches driver errors and raises a port error from `use_cases/errors`; the handler maps port errors to transport codes.
@@ -90,7 +90,7 @@ Directory names are the contract: every check discovers code by ring directory
 
 ## CA-03 utils-at-the-bottom
 
-- **Rule:** `utils` is ring 0: stdlib only, imports no project ring, one category per file (`text`, `collections`, `timing`, `redaction`…).
+- **Rule:** `utils` is ring 0: stdlib plus the everywhere-allowed libraries only, imports no project ring, one category per file (`text`, `collections`, `timing`, `redaction`…).
 - **Why:** chat-v2 had four private copies of the same dedupe helper and two `_ms` timers; moving them to ring 0 let every ring share one copy without creating an upward edge.
 - **Smell:** duplicated private helpers across rings; a `utils` file importing a domain type; a `helpers.py` grab-bag.
 - **Fix:** move the pure generic helper to `utils/<category>`; anything that needs a domain type is a method on that type instead.

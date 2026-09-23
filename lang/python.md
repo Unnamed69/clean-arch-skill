@@ -40,7 +40,7 @@ All six live in ONE place: the `Config` dataclass at the top of
 | Id | Config field(s) |
 |---|---|
 | RP-1 | `Config.src_root`, `Config.arch_rings` |
-| RP-2 | `Config.thirdparty_allow` (per ring: `[{"module", "reason", "owner"}]`) |
+| RP-2 | `Config.thirdparty_allow` (per ring: `[{"module", "reason", "owner"}]`) + `Config.thirdparty_allow_everywhere` (every ring incl. utils; default `pydantic`; criteria in `references/enforcement-and-hooks.md`) |
 | RP-3 | `Config.arch_exceptions` (`[{"rule", "path", "reason", "owner"}]`) |
 | RP-4 | `Config.baseline_file` |
 | RP-5 | `Config.wiring_module` |

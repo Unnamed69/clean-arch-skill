@@ -50,6 +50,20 @@ class Config:
     # rings at the same rank that may never import each other (CA-01).
     sibling_rings: list[list[str]] = field(default_factory=lambda: [["interfaces", "infrastructure"]])
 
+    # RP-2 (global): third-party libs allowed in EVERY ring, utils included — merged into each
+    # per-ring list below, so a `--config` that replaces `thirdparty_allow` keeps them. pydantic is
+    # the one blessed validation/record library (user decision 2026-09-23); `pydantic_settings`
+    # is a different top-level module and stays provider-only (CA-08).
+    thirdparty_allow_everywhere: list[dict] = field(
+        default_factory=lambda: [
+            {
+                "module": "pydantic",
+                "reason": "validation + declarative records, any ring",
+                "owner": "skill default",
+            },
+        ]
+    )
+
     # RP-2: per-ring third-party allow-list. Each entry: {"module": "...", "reason": "...", "owner": "..."}.
     # Empty by default — a new third-party import in a restricted ring is a registration point.
     thirdparty_allow: dict[str, list[dict]] = field(
@@ -176,6 +190,11 @@ class Ctx:
         self.src_root = repo_root / config.src_root
         self._trees: dict[Path, ast.Module] = {}
         self._files: list[Path] | None = None
+
+    def allowed_thirdparty(self, ring: str) -> set[str]:
+        """Top-level modules `ring` may import: its own RP-2 list plus the everywhere list."""
+        entries = self.config.thirdparty_allow.get(ring, []) + self.config.thirdparty_allow_everywhere
+        return {e["module"] for e in entries}
 
     # ---- discovery ----
 
@@ -335,7 +354,7 @@ def check_ca_02(ctx: Ctx) -> list[Finding]:
         ring = ctx.ring_of_path(path)
         if ring not in ("domain", "use_cases"):
             continue
-        allow = {e["module"] for e in ctx.config.thirdparty_allow.get(ring, [])}
+        allow = ctx.allowed_thirdparty(ring)
         for edge in collect_imports(ctx.tree(path)):
             if edge.type_only or ctx.ring_of_module(edge.module) is not None:
                 continue
@@ -366,11 +385,12 @@ def check_ca_03(ctx: Ctx) -> list[Finding]:
     for path in ctx.py_files():
         if ctx.ring_of_path(path) != "utils":
             continue
+        allow = ctx.allowed_thirdparty("utils")
         for edge in collect_imports(ctx.tree(path)):
             if edge.type_only:
                 continue
             top = edge.module.split(".")[0]
-            if is_stdlib(top):
+            if is_stdlib(top) or top in allow:
                 continue
             findings.append(
                 Finding(
@@ -421,9 +441,19 @@ def check_ca_04(ctx: Ctx) -> list[Finding]:
 
 _DECLARATIVE_ROOTS = frozenset(
     {
-        "BaseModel", "BaseSettings", "Protocol", "TypedDict", "NamedTuple",
-        "Enum", "IntEnum", "StrEnum", "Flag", "IntFlag",
-        "Exception", "RuntimeError", "ValueError",
+        "BaseModel",
+        "BaseSettings",
+        "Protocol",
+        "TypedDict",
+        "NamedTuple",
+        "Enum",
+        "IntEnum",
+        "StrEnum",
+        "Flag",
+        "IntFlag",
+        "Exception",
+        "RuntimeError",
+        "ValueError",
     }
 )
 
@@ -535,7 +565,7 @@ def check_ca_07(ctx: Ctx) -> list[Finding]:
     providers_prefix = ctx.config.providers_dir + "/"
     repositories_prefix = ctx.config.repositories_dir + "/"
     repo_module_prefix = ctx.config.root_package + "." + ctx.config.repositories_dir.replace("/", ".")
-    allow = {e["module"] for e in ctx.config.thirdparty_allow.get("infrastructure.repositories", [])}
+    allow = ctx.allowed_thirdparty("infrastructure.repositories")
 
     for path in ctx.py_files():
         rel = path.relative_to(ctx.src_root).as_posix()
@@ -580,7 +610,7 @@ def check_ca_07(ctx: Ctx) -> list[Finding]:
     # allowed only stdlib + project + allow-list"). interfaces' own allow-list is a SEPARATE key
     # (`thirdparty_allow["interfaces"]`, distinct from CA-02's domain/use_cases lists) so a web
     # framework can be allow-listed for interfaces without opening domain/use_cases to it too.
-    interfaces_allow = {e["module"] for e in ctx.config.thirdparty_allow.get("interfaces", [])}
+    interfaces_allow = ctx.allowed_thirdparty("interfaces")
     for path in ctx.py_files():
         if ctx.ring_of_path(path) != "interfaces":
             continue

@@ -224,3 +224,36 @@ def test_cli_reports_unlayered_header_and_json_format() -> None:
     body = json.loads(result.stdout)
     assert body["header"].startswith("unlayered: smell scan")
     assert body["findings"]
+
+
+# ---- pydantic is allowed in every ring (thirdparty_allow_everywhere, user decision 2026-09-23) ----
+
+_PYDANTIC_RINGS = (
+    "domain", "use_cases", "utils", "interfaces", "infrastructure/repositories",
+)
+
+
+def _clean_tree_importing(tmp_path: Path, module: str) -> Path:
+    import shutil
+
+    root = tmp_path / "repo"
+    shutil.copytree(FIXTURES / "clean_ok", root)
+    for ring in _PYDANTIC_RINGS:
+        target = root / "app" / ring / "uses_lib.py"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(f"from {module} import BaseModel  # noqa: F401\n")
+    return root
+
+
+def test_pydantic_is_allowed_in_every_ring(tmp_path: Path) -> None:
+    assert run_all(_clean_tree_importing(tmp_path, "pydantic")) == []
+
+
+def test_pydantic_survives_a_config_that_replaces_the_per_ring_lists(tmp_path: Path) -> None:
+    root = _clean_tree_importing(tmp_path, "pydantic")
+    assert run_all(root, Config(thirdparty_allow={})) == []
+
+
+def test_pydantic_settings_is_still_restricted(tmp_path: Path) -> None:
+    rules = {f.rule_id for f in run_all(_clean_tree_importing(tmp_path, "pydantic_settings"))}
+    assert {"CA-02", "CA-03", "CA-07"} <= rules
