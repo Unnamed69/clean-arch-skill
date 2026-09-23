@@ -6,7 +6,7 @@ Python, TypeScript and Go. Modes: `init`, `refactor`, `audit`. Entry point for t
 ## Install on a machine
 
 ```sh
-git clone git@github.com:<you>/clean-arch-skill.git ~/.claude/skills/clean-arch
+git clone https://github.com/Unnamed69/clean-arch-skill.git ~/.claude/skills/clean-arch
 cd ~/.claude/skills/clean-arch/selftest/typescript && npm install   # TS checker's fallback `typescript` copy
 ```
 
