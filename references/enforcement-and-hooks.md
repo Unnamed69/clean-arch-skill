@@ -38,14 +38,14 @@ it to glob a ring directory instead.
 1. **Primary — the normal test suite.** Arch tests live in the unit suite (`tests/unit/test_architecture.*` or the lang equivalent). No hook needed; `<test command>` alone goes red. Import contracts run with no cache.
 2. **Optional — pre-commit hook.** Runs the arch tests only (fast, seconds). Opt-in.
 3. **Optional — CI job.** Runs the full audit (arch tests + import contracts + type-check of support helpers + generator diff). Opt-in.
-4. **Optional — Claude Code hook** (settings.json, e.g. after edits under the source root). Install only through the `update-config` skill, same protocol below.
+4. **Optional — agent hook** (only where the agent supports hooks, e.g. Claude Code `settings.json` via its `update-config` skill). Same protocol below. Agents without hooks: skip this option.
 
 ## Install protocol (every mode, every hook/CI job)
 
 Never auto-install. In order:
 
 1. Fill in and show the user the warning block below, verbatim apart from the `<…>` fields.
-2. Ask with `AskUserQuestion`: options "Install pre-commit hook", "Install CI job", "Install both", "Skip — tests only".
+2. Ask the user to choose one: "Install pre-commit hook", "Install CI job", "Install both", "Skip — tests only" (Claude Code: `AskUserQuestion`; other agents: ask in chat). Stop and wait for the answer.
 3. Install exactly what was chosen. Nothing when skipped.
 4. Record the decision (choice, date, files written, uninstall command) in the project's `docs/architecture.md` §Enforcement decisions.
 

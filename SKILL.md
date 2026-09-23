@@ -58,7 +58,7 @@ Done when: every rule id in `rules.md` was checked or explicitly marked n/a with
 ## Hook / CI install — separate, opt-in, every mode
 
 Only after the mode's own steps are done, and only by following `references/enforcement-and-hooks.md`
-§Install protocol: show the warning block, ask with `AskUserQuestion`, install only what was chosen,
+§Install protocol: show the warning block, ask the user and wait for an explicit choice, install only what was chosen,
 record the decision in `docs/architecture.md`. Never install without an explicit user choice.
 
 Done when: decision recorded (including "tests only").

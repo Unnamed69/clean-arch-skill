@@ -1,27 +1,214 @@
 # clean-arch
 
-Personal Claude Code skill: Clean Architecture + constructor DI + mechanical tripwires for
-Python, TypeScript and Go. Modes: `init`, `refactor`, `audit`. Entry point for the agent: `SKILL.md`.
+An agent skill that brings a codebase to **Clean Architecture with constructor DI**, and keeps it
+there with **tripwires**: architecture tests that fail naming `file:line` when a rule breaks.
+Python, TypeScript and Go.
 
-## Install on a machine
+| Mode | Use it when | What you get |
+|---|---|---|
+| `init` | starting a new project or service | a small layered template (domain → use cases + ports → interfaces / infrastructure → composition root), arch tests green from the first commit, `docs/architecture.md`, and an `AGENTS.md` / `CLAUDE.md` section |
+| `refactor` | turning a vibe-coded repo into that shape | a step-by-step playbook: freeze behaviour first, a shrink-only list of existing violations so tests stay green on day 1, one commit per step |
+| `audit` | checking any repo, layered or not | findings as `FAIL` / `REVIEW`, each with rule id, `file:line` and a suggested fix; repos with no layers get a smell scan instead |
+
+The 19 rules (`CA-01`…`CA-19`) are in `references/rules.md`. Each comes from a real incident in the
+refactor that produced this skill.
+
+---
+
+## Requirements
+
+| For | Needs |
+|---|---|
+| Python kit | `python3` ≥ 3.12 (the checker is stdlib-only); `uv` to run the template project |
+| TypeScript kit | Node ≥ 24 (runs `.ts` directly); `typescript@^5.9` (TypeScript 7 no longer exposes the compiler API the checker uses) |
+| Go kit | Go ≥ 1.22 (stdlib-only checker) |
+| Install | `git`, plus access to this private repo: `gh auth login` or an SSH key on GitHub |
+
+You only need the toolchain for the languages you work in.
+
+---
+
+## Install
+
+### Quick install (all agents)
+
+```sh
+gh auth login                      # once per machine; the repo is private
+git clone https://github.com/Unnamed69/clean-arch-skill.git ~/.agents/skills/clean-arch
+~/.agents/skills/clean-arch/install.sh
+```
+
+`install.sh` links the clone into every agent's personal skills folder, then installs the
+TypeScript checker's fallback `typescript`. It is safe to re-run and never overwrites a real
+folder. One clone serves every agent, so a `git pull` updates all of them.
+
+| Folder | Read by |
+|---|---|
+| `~/.claude/skills/clean-arch` | Claude Code, OpenCode |
+| `~/.agents/skills/clean-arch` | Codex, OpenCode |
+
+OpenCode reads both folders but lists a skill found in both only once (checked with
+`opencode debug skill`, OpenCode 1.18).
+
+To use only one agent, follow its section below instead.
+
+### Claude Code
 
 ```sh
 git clone https://github.com/Unnamed69/clean-arch-skill.git ~/.claude/skills/clean-arch
-cd ~/.claude/skills/clean-arch/selftest/typescript && npm install   # TS checker's fallback `typescript` copy
+(cd ~/.claude/skills/clean-arch/selftest/typescript && npm install)
 ```
 
-Start a new Claude Code session; `/clean-arch` (or asking for an architecture audit/scaffold) loads it.
+Start a **new** session; the skill is listed as `clean-arch`.
 
-Update later: `git -C ~/.claude/skills/clean-arch pull`.
+- For a single repo only, clone it into `<repo>/.claude/skills/clean-arch` instead.
+- Hooks: Claude Code is the one agent where the skill can offer an agent hook (via `settings.json`). It always shows a warning and asks first.
 
-## Requirements
-- Python kit: `python3` ≥ 3.12 (checks are stdlib-only); `uv` for the template project.
-- TypeScript kit: Node ≥ 24 (runs `.ts` via built-in type stripping); `typescript@^5.9` (TS 7 hides the compiler API).
-- Go kit: Go ≥ 1.22 (stdlib-only checker).
+### Codex (CLI, IDE extension, ChatGPT desktop app)
 
-## Verify after editing a kit
 ```sh
+git clone https://github.com/Unnamed69/clean-arch-skill.git ~/.agents/skills/clean-arch
+(cd ~/.agents/skills/clean-arch/selftest/typescript && npm install)
+```
+
+- Codex picks up new skills automatically. If it doesn't appear, restart Codex.
+- Check it's loaded: run `/skills`.
+- For a single repo only, clone it into `<repo>/.agents/skills/clean-arch`.
+- Some older guides use `~/.codex/skills`; the current docs use `~/.agents/skills`.
+- To switch it off without deleting it, add this to `~/.codex/config.toml`:
+  ```toml
+  [[skills.config]]
+  path = "/Users/<you>/.agents/skills/clean-arch/SKILL.md"
+  enabled = false
+  ```
+
+These steps follow the [Codex skills docs](https://learn.chatgpt.com/docs/build-skills). They
+haven't been tested with Codex itself, because it isn't installed on the machine that built this
+skill.
+
+### OpenCode
+
+OpenCode reads `~/.claude/skills` and `~/.agents/skills`, so either install above already works.
+To keep it in OpenCode's own folder:
+
+```sh
+git clone https://github.com/Unnamed69/clean-arch-skill.git ~/.config/opencode/skills/clean-arch
+(cd ~/.config/opencode/skills/clean-arch/selftest/typescript && npm install)
+```
+
+- Check it's loaded: `opencode debug skill | grep '"name": "clean-arch"'`.
+- The folder must be named exactly `clean-arch`, because OpenCode requires a skill's folder name to match its `name`.
+- If an agent's permissions deny skills, allow it in `opencode.json`: `{"permission": {"skill": {"clean-arch": "allow"}}}`.
+
+### Other agents
+
+Any agent that follows the [Agent Skills standard](https://agentskills.io) (a folder with a
+`SKILL.md` that has `name` and `description`) can load it from its skills folder.
+
+For an agent with no skill support, add this line to the repo's `AGENTS.md`:
+
+```md
+For architecture work (scaffold, refactor, audit), read and follow ~/.agents/skills/clean-arch/SKILL.md.
+```
+
+---
+
+## Use
+
+Name the mode and the target. The agent detects the language, reads the matching `lang/<lang>.md`
+file, and follows the steps in `SKILL.md`.
+
+| Agent | Invoke explicitly | Implicit |
+|---|---|---|
+| Claude Code | `/clean-arch audit this repo` | "audit this repo for architecture violations" |
+| Codex | `$clean-arch audit this repo` (or pick it from `/skills`) | same wording |
+| OpenCode | "use the clean-arch skill to audit this repo" | same wording (the agent calls `skill({name: "clean-arch"})`) |
+
+Example prompts:
+
+```text
+/clean-arch init a new Go service called billing in ./services/billing
+/clean-arch refactor ./chat-service toward clean architecture — plan only, no edits yet
+/clean-arch audit ./backend and rank findings by severity
+```
+
+For a large refactor, ask for the plan first. The playbook splits the work into packets small
+enough for one agent run each, with a review after every packet.
+
+### Run the checks without an agent
+
+Each kit has one checks file. It is the project's arch test, the standalone audit, and the smell
+scan all in one. Point it at any repo:
+
+```sh
+S=~/.agents/skills/clean-arch      # or wherever you cloned it
+python3 $S/templates/python/tests/architecture/arch_checks.py --root path/to/py-repo
+node    $S/templates/typescript/tests/architecture/arch-checks.ts --root path/to/ts-repo
+(cd $S/templates/go && go run ./tools/archcheck --root /abs/path/to/go-repo)
+```
+
+- Flags: `--format json` for machine-readable output; `--config <file.json>` when a repo's layout or allowed libraries differ from the defaults (see `lang/<lang>.md`); `--write-baseline` to start a refactor.
+- Exit code 1 means at least one `FAIL`.
+- After `init`, the same checks run inside the project's normal test suite.
+
+### Hooks and CI
+
+Checks run in the test suite by default. A pre-commit hook, a CI job or an agent hook is **opt-in**:
+the skill shows a warning first (what gets installed, what it runs, how long it takes, how to bypass
+or uninstall), asks you, and records the decision in `docs/architecture.md`.
+
+Adding a component inside an existing layer needs **no** config change. Only six things require a
+config edit (a new layer, a new allowed library, a documented exception, and so on). They are
+listed in `references/enforcement-and-hooks.md`, and forgetting one fails loudly with the file to
+edit.
+
+---
+
+## Update, edit, uninstall
+
+```sh
+git -C ~/.agents/skills/clean-arch pull                      # update (all agents)
+git -C ~/.agents/skills/clean-arch commit -am "…" && git -C ~/.agents/skills/clean-arch push   # after editing
+```
+
+After editing a kit, run its self-tests:
+
+```sh
+cd ~/.agents/skills/clean-arch
 uv run --with pytest pytest selftest/python -q
 (cd selftest/typescript && npx vitest run)
 (cd selftest/go && go test ./...)
 ```
+
+Uninstall: delete the clone and the links.
+
+```sh
+rm ~/.claude/skills/clean-arch ~/.agents/skills/clean-arch   # the links
+rm -rf <clone dir>                                           # the clone
+```
+
+---
+
+## Layout
+
+```
+SKILL.md                     entry point: the three modes and their steps
+references/rules.md          the rules CA-01…CA-19 (the only place each rule is defined)
+references/refactor-playbook.md
+references/enforcement-and-hooks.md   registration points RP-1…RP-6, hook install protocol
+references/project-docs.md   templates the skill writes into a project
+lang/{python,typescript,go}.md        per language: folders, idioms, checks, commands
+templates/{python,typescript,go}/     what `init` copies (each includes its checks module)
+selftest/{python,typescript,go}/      the skill's own tests; never copied into projects
+install.sh                   links the clone into each agent's skills folder
+```
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| The skill doesn't show up | Start a new session / restart the agent. Check the file is named `SKILL.md` (capitals) and the folder is named `clean-arch`. |
+| `git clone` fails with 404 / permission denied | The repo is private: run `gh auth login` (or add an SSH key) with an account that can see it. |
+| The TS audit errors out loading `typescript` | Run `npm install` in `selftest/typescript`, or install `typescript@^5.9` in the audited repo. TypeScript 7 is not supported. |
+| `install.sh` prints `SKIPPED … not a symlink` | There is a real folder at that path, e.g. an older copy. Move it away and re-run. |
+| An audit reports false CA-02 findings for a validation library (e.g. `pydantic`) | Allow it for that layer: pass `--config` with `"thirdparty_allow": {"domain": [{"module": "pydantic", "reason": "…", "owner": "…"}]}` (full shape in `lang/<lang>.md`, RP-2), or record it in the project's arch config. |
