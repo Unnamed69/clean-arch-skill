@@ -1,5 +1,5 @@
-import { z } from "zod";
+import { Client } from "pg";
 
-export function badHelper(): typeof z {
-  return z;
+export function badHelper(): typeof Client {
+  return Client;
 }

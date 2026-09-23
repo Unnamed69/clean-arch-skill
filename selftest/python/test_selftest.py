@@ -228,7 +228,7 @@ def test_cli_reports_unlayered_header_and_json_format() -> None:
 
 # ---- pydantic is allowed in every ring (thirdparty_allow_everywhere, user decision 2026-09-23) ----
 
-_PYDANTIC_RINGS = (
+_EVERYWHERE_RINGS = (
     "domain", "use_cases", "utils", "interfaces", "infrastructure/repositories",
 )
 
@@ -238,7 +238,7 @@ def _clean_tree_importing(tmp_path: Path, module: str) -> Path:
 
     root = tmp_path / "repo"
     shutil.copytree(FIXTURES / "clean_ok", root)
-    for ring in _PYDANTIC_RINGS:
+    for ring in _EVERYWHERE_RINGS:
         target = root / "app" / ring / "uses_lib.py"
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(f"from {module} import BaseModel  # noqa: F401\n")
@@ -257,3 +257,8 @@ def test_pydantic_survives_a_config_that_replaces_the_per_ring_lists(tmp_path: P
 def test_pydantic_settings_is_still_restricted(tmp_path: Path) -> None:
     rules = {f.rule_id for f in run_all(_clean_tree_importing(tmp_path, "pydantic_settings"))}
     assert {"CA-02", "CA-03", "CA-07"} <= rules
+
+
+@pytest.mark.parametrize("module", ["typing_extensions", "attrs", "attr"])
+def test_every_default_everywhere_lib_is_allowed_in_every_ring(tmp_path: Path, module: str) -> None:
+    assert run_all(_clean_tree_importing(tmp_path, module)) == []

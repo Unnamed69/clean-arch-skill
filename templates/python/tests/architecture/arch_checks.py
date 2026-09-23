@@ -51,14 +51,30 @@ class Config:
     sibling_rings: list[list[str]] = field(default_factory=lambda: [["interfaces", "infrastructure"]])
 
     # RP-2 (global): third-party libs allowed in EVERY ring, utils included — merged into each
-    # per-ring list below, so a `--config` that replaces `thirdparty_allow` keeps them. pydantic is
-    # the one blessed validation/record library (user decision 2026-09-23); `pydantic_settings`
-    # is a different top-level module and stays provider-only (CA-08).
+    # per-ring list below, so a `--config` that replaces `thirdparty_allow` keeps them. Each entry
+    # must meet the four criteria in `references/enforcement-and-hooks.md` §Everywhere-allowed
+    # libraries (user decision 2026-09-23). `pydantic_settings` is a different top-level module
+    # and stays provider-only (CA-08).
     thirdparty_allow_everywhere: list[dict] = field(
         default_factory=lambda: [
             {
                 "module": "pydantic",
                 "reason": "validation + declarative records, any ring",
+                "owner": "skill default",
+            },
+            {
+                "module": "typing_extensions",
+                "reason": "typing backports; annotations only, no runtime work",
+                "owner": "skill default",
+            },
+            {
+                "module": "attrs",
+                "reason": "declarative immutable records; pure, no I/O",
+                "owner": "skill default",
+            },
+            {
+                "module": "attr",
+                "reason": "attrs' legacy import name (`import attr`)",
                 "owner": "skill default",
             },
         ]
@@ -70,7 +86,6 @@ class Config:
         default_factory=lambda: {
             "domain": [],
             "use_cases": [],
-            "utils": [],
             "interfaces": [
                 {
                     "module": "fastapi",
@@ -385,7 +400,8 @@ def check_ca_03(ctx: Ctx) -> list[Finding]:
     for path in ctx.py_files():
         if ctx.ring_of_path(path) != "utils":
             continue
-        allow = ctx.allowed_thirdparty("utils")
+        # stdlib + the everywhere list only; utils has no per-ring list (CA-03).
+        allow = {e["module"] for e in ctx.config.thirdparty_allow_everywhere}
         for edge in collect_imports(ctx.tree(path)):
             if edge.type_only:
                 continue

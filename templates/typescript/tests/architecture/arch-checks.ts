@@ -121,6 +121,12 @@ export interface Config {
   // restricted ring is a registration point.
   thirdpartyAllow: Record<string, ThirdPartyAllowEntry[]>;
 
+  // RP-2 (global): third-party libs allowed in EVERY ring, utils included — merged into each
+  // per-ring list by `Ctx.allowedThirdparty(ring)`, so a `--config` that replaces `thirdpartyAllow`
+  // keeps them. Criteria in `references/enforcement-and-hooks.md` §Everywhere-allowed libraries.
+  // zod is the one blessed schema/validation library (mirrors the Python kit's `pydantic`).
+  thirdpartyAllowEverywhere: ThirdPartyAllowEntry[];
+
   // RP-3: tolerated exceptions. `path` may be a file or "file:symbol"; matching is a substring
   // match against a finding's "rule path:symbol" key.
   archExceptions: ArchException[];
@@ -190,7 +196,6 @@ export function defaultConfig(): Config {
     thirdpartyAllow: {
       domain: [],
       "use-cases": [],
-      utils: [],
       interfaces: [
         { module: "fastify", reason: "the web framework interfaces is allowed to speak", owner: "template" },
         { module: "fastify-plugin", reason: "fastify's plugin helper", owner: "template" },
@@ -198,6 +203,9 @@ export function defaultConfig(): Config {
       ],
       "infrastructure.repositories": [],
     },
+    thirdpartyAllowEverywhere: [
+      { module: "zod", reason: "schema validation + inferred record types; pure, no I/O", owner: "skill default" },
+    ],
     archExceptions: [],
     baselineFile: "arch-baseline.txt",
     wiringModule: "src/bootstrap/container-builder.ts",
@@ -352,6 +360,9 @@ export interface Ctx {
   isSiblingPair: (a: string, b: string) => boolean;
   importEdges: (filePath: string) => ImportEdge[];
   lineOf: (node: TSNode, sf: TSSourceFile) => number;
+  /** Top-level packages `ring` may import: its own RP-2 list plus the everywhere list (RP-2
+   * global). The one helper every third-party check (CA-02, CA-03, CA-07) goes through. */
+  allowedThirdparty: (ring: string) => Set<string>;
 }
 
 function loadPathAliases(repoRoot: string, config: Config): Array<[string, string]> {
@@ -481,6 +492,11 @@ export function createCtx(tsMod: TSModule, repoRoot: string, config: Config): Ct
     return sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
   }
 
+  function allowedThirdparty(ring: string): Set<string> {
+    const entries = [...(config.thirdpartyAllow[ring] ?? []), ...config.thirdpartyAllowEverywhere];
+    return new Set(entries.map((e) => e.module));
+  }
+
   function importEdges(filePath: string): ImportEdge[] {
     const ts = tsMod;
     const sf = getSourceFile(filePath);
@@ -534,6 +550,7 @@ export function createCtx(tsMod: TSModule, repoRoot: string, config: Config): Ct
     isSiblingPair,
     importEdges,
     lineOf,
+    allowedThirdparty,
   };
 }
 
@@ -586,7 +603,7 @@ export function checkCA02(ctx: Ctx): Finding[] {
   for (const file of ctx.files()) {
     const ring = ctx.ringOfPath(file);
     if (ring !== "domain" && ring !== "use-cases") continue;
-    const allow = new Set((ctx.config.thirdpartyAllow[ring] ?? []).map((e) => e.module));
+    const allow = ctx.allowedThirdparty(ring);
     for (const edge of ctx.importEdges(file)) {
       if (edge.typeOnly || edge.resolvedRing !== null) continue;
       if (isBuiltin(edge.specifier)) continue;
@@ -614,11 +631,15 @@ export function checkCA02(ctx: Ctx): Finding[] {
 
 export function checkCA03(ctx: Ctx): Finding[] {
   const findings: Finding[] = [];
+  // Everywhere-allowed libraries (RP-2 global) merge in here too — NOT the per-ring `utils`
+  // list (which stays empty by default): utils is otherwise stdlib-only.
+  const allow = new Set(ctx.config.thirdpartyAllowEverywhere.map((e) => e.module));
   for (const file of ctx.files()) {
     if (ctx.ringOfPath(file) !== "utils") continue;
     for (const edge of ctx.importEdges(file)) {
       if (edge.typeOnly) continue;
       if (edge.resolvedRing === null && isBuiltin(edge.specifier)) continue;
+      if (edge.resolvedRing === null && allow.has(topLevelPackage(edge.specifier))) continue;
       findings.push(
         makeFinding(
           "CA-03",
@@ -791,7 +812,7 @@ export function checkCA07(ctx: Ctx): Finding[] {
   const findings: Finding[] = [];
   const providersPrefix = `${ctx.config.providersDir}/`;
   const repositoriesPrefix = `${ctx.config.repositoriesDir}/`;
-  const allowRepo = new Set((ctx.config.thirdpartyAllow["infrastructure.repositories"] ?? []).map((e) => e.module));
+  const allowRepo = ctx.allowedThirdparty("infrastructure.repositories");
 
   for (const file of ctx.files()) {
     const rel = toPosix(path.relative(ctx.srcRoot, file));
@@ -834,7 +855,7 @@ export function checkCA07(ctx: Ctx): Finding[] {
     }
   }
 
-  const allowInterfaces = new Set((ctx.config.thirdpartyAllow["interfaces"] ?? []).map((e) => e.module));
+  const allowInterfaces = ctx.allowedThirdparty("interfaces");
   for (const file of ctx.files()) {
     if (ctx.ringOfPath(file) !== "interfaces") continue;
     for (const edge of ctx.importEdges(file)) {

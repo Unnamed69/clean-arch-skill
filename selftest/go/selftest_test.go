@@ -376,3 +376,43 @@ func TestCLIReportsUnlayeredHeaderAndJSONFormat(t *testing.T) {
 func writeFile(path, content string) error {
 	return os.WriteFile(path, []byte(content), 0o644)
 }
+
+// ---- github.com/google/uuid is allowed in every ring (ThirdPartyAllowEverywhere, RP-2 global,
+// mirrors the Python kit's pydantic selftest and the TypeScript kit's zod selftest) ----
+
+func TestUUIDIsAllowedInEveryRing(t *testing.T) {
+	found := runAll(t, filepath.Join(fixturesDir, "everywhere_allow_ok"))
+	if len(found) != 0 {
+		t.Errorf("expected zero findings, got %d: %+v", len(found), found)
+	}
+}
+
+func TestUUIDSurvivesAConfigThatReplacesThePerRingLists(t *testing.T) {
+	root := filepath.Join(fixturesDir, "everywhere_allow_ok")
+	cfg := checks.DefaultConfig()
+	cfg.ThirdPartyAllow = map[string][]checks.ThirdPartyAllowEntry{}
+	c, err := checks.NewCtx(root, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, _ := checks.RunAll(c, cfg)
+	if len(found) != 0 {
+		t.Errorf("expected zero findings, got %d: %+v", len(found), found)
+	}
+}
+
+func TestARestrictedSiblingLibraryIsStillFlagged(t *testing.T) {
+	found := runAll(t, filepath.Join(fixturesDir, "everywhere_allow_restricted"))
+	ids := ruleIDs(found)
+	want := map[string]bool{"CA-02": true, "CA-03": true, "CA-07": true}
+	for id := range want {
+		if !ids[id] {
+			t.Errorf("expected %s among findings, got %v", id, ruleIDSet(ids))
+		}
+	}
+	for id := range ids {
+		if !want[id] {
+			t.Errorf("unexpected rule id %s, got %v", id, ruleIDSet(ids))
+		}
+	}
+}

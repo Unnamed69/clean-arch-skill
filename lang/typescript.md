@@ -38,7 +38,7 @@ All six live in ONE place: the object returned by `defaultConfig()` at the top o
 | Id | Config field(s) |
 |---|---|
 | RP-1 | `srcRoot`, `archRings` |
-| RP-2 | `thirdpartyAllow` (per ring: `{module, reason, owner}[]`) |
+| RP-2 | `thirdpartyAllow` (per ring: `{module, reason, owner}[]`) + `thirdpartyAllowEverywhere` (every ring incl. utils; default `zod`; criteria in `references/enforcement-and-hooks.md`) |
 | RP-3 | `archExceptions` (`{rule, path, reason, owner}[]`) |
 | RP-4 | `baselineFile` |
 | RP-5 | `wiringModule` |
@@ -48,6 +48,22 @@ A project whose layout differs from the template does not edit `arch-checks.ts` 
 `--config path/to/overrides.json` with the same key names, or copies `arch-checks.ts` in and
 edits the `defaultConfig()` block directly (the template ships the direct-edit form, same as the
 Python kit, since a project owns its copy after `init`).
+
+## Everywhere-allowed libraries (RP-2 global)
+
+`Ctx.allowedThirdparty(ring)` is the ONE helper every third-party check (`checkCA02`, `checkCA03`,
+`checkCA07`) reads from: it returns `thirdpartyAllow[ring] ∪ thirdpartyAllowEverywhere` as a
+`Set<string>` of top-level package names. `checkCA03` (utils) calls it with `ring = "utils"` —
+that per-ring key stays empty by default, so in practice utils ends up "stdlib + the everywhere
+list only," same as the Python kit. Because the config is a plain object merged with `{...cfg,
+...overrides}` in `main()`, a `--config` JSON that replaces `thirdpartyAllow` wholesale (and says
+nothing about `thirdpartyAllowEverywhere`) keeps the default `zod` entry in force.
+
+Package-name matching is the SAME `topLevelPackage()` used everywhere else in this file: a scoped
+package (`@scope/pkg`) matches on its first two path segments, and a subpath import (`zod/v4`)
+matches on its first segment (`zod`) — no separate matching logic was needed for the everywhere
+list. Criteria for what belongs on this list: `references/enforcement-and-hooks.md`
+§Everywhere-allowed libraries.
 
 ## §Checks
 

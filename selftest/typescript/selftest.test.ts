@@ -222,3 +222,22 @@ describe("CLI contract", () => {
     expect(body.findings.length).toBeGreaterThan(0);
   });
 });
+
+// ---- zod is allowed in every ring (thirdpartyAllowEverywhere, RP-2 global, mirrors the Python
+// kit's pydantic selftest) ----
+
+describe("everywhere-allowed libraries", () => {
+  it("zod is allowed in every ring", () => {
+    expect(runAll(path.join(FIXTURES, "everywhere_allow_ok"))).toEqual([]);
+  });
+
+  it("zod survives a config that replaces the per-ring lists", () => {
+    const config: Config = { ...defaultConfig(), thirdpartyAllow: {} };
+    expect(runAll(path.join(FIXTURES, "everywhere_allow_ok"), config)).toEqual([]);
+  });
+
+  it("a restricted sibling library (pg) is still flagged by CA-02/CA-03/CA-07", () => {
+    const found = runAll(path.join(FIXTURES, "everywhere_allow_restricted"));
+    expect(ruleIds(found)).toEqual(new Set(["CA-02", "CA-03", "CA-07"]));
+  });
+});

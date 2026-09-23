@@ -33,9 +33,10 @@ leaves code silently unchecked.
 ### Everywhere-allowed libraries (global RP-2)
 
 A few generic libraries may be allowed in **every** ring, `utils` included, through one global
-list (`thirdparty_allow_everywhere` in Python) that is merged into each ring's own list. A
-project config that replaces the per-ring lists keeps it. A library qualifies only when it meets
-**all four** criteria:
+list (`thirdparty_allow_everywhere` in Python, `thirdpartyAllowEverywhere` in TypeScript,
+`ThirdPartyAllowEverywhere` in Go) that is merged into each ring's own list by one helper every
+third-party check (CA-02, CA-03, CA-07) goes through. A project config that replaces the per-ring
+lists keeps it. A library qualifies only when it meets **all four** criteria:
 
 1. **Pure:** no I/O, network, env or file reads, and no global mutable state on import.
 2. **Vocabulary, not capability:** it shapes data (types, validation, immutable records); it does no work.
@@ -46,9 +47,9 @@ Keep the list to about three per language, each entry with a reason and an owner
 
 | Language | Default | Candidates that fit | Never (they do work or hold state) |
 |---|---|---|---|
-| Python | `pydantic` | `attrs`, `typing_extensions` | ORMs, HTTP clients, SDKs, web frameworks, settings loaders, loggers with global config |
-| TypeScript | none yet | `zod` | same |
-| Go | none | rarely needed; stdlib covers types | same |
+| Python | `pydantic`, `attrs`, `typing_extensions` | — | ORMs, HTTP clients, SDKs, web frameworks, settings loaders, loggers with global config |
+| TypeScript | `zod` | — | same |
+| Go | `github.com/google/uuid` | rarely needed beyond this; stdlib covers most types | same |
 
 Nothing else is a registration point. If a proposed check would need a per-component edit, redesign
 it to glob a ring directory instead.

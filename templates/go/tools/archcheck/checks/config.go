@@ -61,6 +61,13 @@ type Config struct {
 	// restricted ring is a registration point.
 	ThirdPartyAllow map[string][]ThirdPartyAllowEntry `json:"thirdparty_allow"`
 
+	// RP-2 (global): third-party packages allowed in EVERY ring, utils included — merged into
+	// each ring's own list by `allowListFor`, so a `--config` that replaces ThirdPartyAllow keeps
+	// it. Criteria in references/enforcement-and-hooks.md §Everywhere-allowed libraries. Matched
+	// by import-path PREFIX with a slash boundary (see `thirdPartyAllowed`), same semantics the
+	// per-ring list now uses too.
+	ThirdPartyAllowEverywhere []ThirdPartyAllowEntry `json:"thirdparty_allow_everywhere"`
+
 	// RP-3: tolerated exceptions.
 	ArchExceptions []ArchException `json:"arch_exceptions"`
 
@@ -123,9 +130,11 @@ func DefaultConfig() Config {
 		ThirdPartyAllow: map[string][]ThirdPartyAllowEntry{
 			"domain":                      {},
 			"usecases":                    {},
-			"utils":                       {},
 			"interfaces":                  {},
 			"infrastructure.repositories": {},
+		},
+		ThirdPartyAllowEverywhere: []ThirdPartyAllowEntry{
+			{Module: "github.com/google/uuid", Reason: "pure UUID value type", Owner: "skill default"},
 		},
 		ArchExceptions:  nil,
 		BaselineFile:    "arch-baseline.txt",

@@ -60,7 +60,7 @@ func CheckCA02(c *Ctx) []Finding {
 			if IsStdlib(imp.Path) || c.IsProjectImport(imp.Path) {
 				continue
 			}
-			if allow[imp.Path] {
+			if thirdPartyAllowed(allow, imp.Path) {
 				continue
 			}
 			findings = append(findings, Finding{
@@ -74,26 +74,44 @@ func CheckCA02(c *Ctx) []Finding {
 	return findings
 }
 
-func allowListFor(c *Ctx, f *FileInfo) map[string]bool {
-	allow := map[string]bool{}
-	for _, e := range c.Config.ThirdPartyAllow[f.Ring] {
-		allow[e.Module] = true
-	}
+// allowListFor returns the RP-2 allow-list entries in scope for f's ring — its own per-ring list
+// (plus the finer-grained "infrastructure.repositories" key when f sits under RepositoriesDir),
+// merged with the global everywhere list (RP-2 global; ThirdPartyAllowEverywhere). This is the
+// ONE place every third-party check (CA-02, CA-03, CA-07) reads from, so a `--config` that
+// replaces ThirdPartyAllow still keeps the everywhere list in force.
+func allowListFor(c *Ctx, f *FileInfo) []ThirdPartyAllowEntry {
+	var allow []ThirdPartyAllowEntry
+	allow = append(allow, c.Config.ThirdPartyAllow[f.Ring]...)
 	// infrastructure.repositories is a finer-grained key some configs use.
 	if f.Ring == "infrastructure" && strings.HasPrefix(f.Rel, c.Config.SrcRoot+"/"+c.Config.RepositoriesDir+"/") {
-		for _, e := range c.Config.ThirdPartyAllow["infrastructure.repositories"] {
-			allow[e.Module] = true
-		}
+		allow = append(allow, c.Config.ThirdPartyAllow["infrastructure.repositories"]...)
 	}
+	allow = append(allow, c.Config.ThirdPartyAllowEverywhere...)
 	return allow
 }
 
-// CA-03 utils-at-the-bottom: utils is stdlib-only, imports no project ring, no third-party.
+// thirdPartyAllowed reports whether importPath is covered by any entry in allow, matching by
+// import-path PREFIX with a slash boundary: an entry "github.com/google/uuid" allows that exact
+// path and any subpackage "github.com/google/uuid/...", but NOT a different package that merely
+// shares the text prefix ("github.com/google/uuidx"). Applies to both the per-ring list and the
+// everywhere list — see lang/go.md RP-2.
+func thirdPartyAllowed(allow []ThirdPartyAllowEntry, importPath string) bool {
+	for _, e := range allow {
+		if importPath == e.Module || strings.HasPrefix(importPath, e.Module+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// CA-03 utils-at-the-bottom: utils is stdlib-only (plus the everywhere-allowed libraries, RP-2
+// global — NOT the per-ring `utils` list, which stays empty by default), imports no project ring.
 func CheckCA03(c *Ctx) []Finding {
 	var findings []Finding
+	allow := c.Config.ThirdPartyAllowEverywhere
 	for _, f := range c.FilesInRing("utils") {
 		for _, imp := range f.Imports {
-			if IsStdlib(imp.Path) {
+			if IsStdlib(imp.Path) || thirdPartyAllowed(allow, imp.Path) {
 				continue
 			}
 			findings = append(findings, Finding{
@@ -149,7 +167,7 @@ func CheckCA07(c *Ctx) []Finding {
 				})
 				continue
 			}
-			if IsStdlib(imp.Path) || c.IsProjectImport(imp.Path) || allow[imp.Path] {
+			if IsStdlib(imp.Path) || c.IsProjectImport(imp.Path) || thirdPartyAllowed(allow, imp.Path) {
 				continue
 			}
 			findings = append(findings, Finding{

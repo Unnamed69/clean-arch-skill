@@ -53,7 +53,7 @@ All six live in ONE place: `DefaultConfig()` in `tools/archcheck/checks/config.g
 | Id | Config field(s) |
 |---|---|
 | RP-1 | `Config.SrcRoot`, `Config.ArchRings`, `Config.IgnoredTopDirs` |
-| RP-2 | `Config.ThirdPartyAllow` (per ring: `[]ThirdPartyAllowEntry{Module, Reason, Owner}`) |
+| RP-2 | `Config.ThirdPartyAllow` (per ring: `[]ThirdPartyAllowEntry{Module, Reason, Owner}`) + `Config.ThirdPartyAllowEverywhere` (every ring incl. utils; default `github.com/google/uuid`; criteria in `references/enforcement-and-hooks.md`) |
 | RP-3 | `Config.ArchExceptions` (`[]ArchException{Rule, Path, Reason, Owner}`) |
 | RP-4 | `Config.BaselineFile` |
 | RP-5 | `Config.WiringModule` |
@@ -62,6 +62,28 @@ All six live in ONE place: `DefaultConfig()` in `tools/archcheck/checks/config.g
 A project whose layout differs from the template does not edit `archcheck`'s source — it passes
 `--config path/to/overrides.json` (JSON matching `Config`'s field names) to the vendored copy, or
 edits `DefaultConfig()` directly after `init` copies `templates/go/` in (a project owns its copy).
+
+## Everywhere-allowed libraries (RP-2 global)
+
+`allowListFor(c, f)` (in `checks_importcontracts.go`) is the ONE place every third-party check
+(`CheckCA02`, `CheckCA03`, `CheckCA07`) reads its allow-list from: `f`'s own per-ring
+`ThirdPartyAllow` entries (plus the finer-grained `"infrastructure.repositories"` key when `f`
+sits under `RepositoriesDir`) merged with `Config.ThirdPartyAllowEverywhere`. `CheckCA03` (utils)
+reads ONLY `ThirdPartyAllowEverywhere` directly — not the per-ring `utils` key, which stays empty
+by default — so utils ends up "stdlib + the everywhere list only," matching the Python/TS kits.
+Because `--config` is unmarshalled on top of an already-populated `DefaultConfig()`, a JSON file
+that replaces `thirdparty_allow` wholesale (and omits `thirdparty_allow_everywhere`) keeps the
+default `github.com/google/uuid` entry in force.
+
+**Matching semantics changed with this feature.** The per-ring allow-list used to be EXACT-match
+only (`allow[imp.Path]` against a `map[string]bool`). That was too strict for a real everywhere
+entry: `github.com/google/uuid` should also cover its own subpackages. `thirdPartyAllowed` now
+matches by import-path PREFIX with a slash boundary — an entry `"github.com/google/uuid"` allows
+that exact path and any `"github.com/google/uuid/..."` subpackage, but NOT a different package
+that merely shares the text prefix (`"github.com/google/uuidx"`). This applies uniformly to BOTH
+the per-ring list and the everywhere list now (there is no Go equivalent of the TS/Python kits'
+"scoped package"/"subpath import" distinction — Go import paths are already fully qualified, so
+prefix-with-slash-boundary is the one matching rule needed).
 
 ## §Checks
 
