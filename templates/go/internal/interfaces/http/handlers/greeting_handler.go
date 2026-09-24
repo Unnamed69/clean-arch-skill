@@ -1,6 +1,6 @@
 // Package handlers — GreetingHandler: POST /greetings, the one route this template ships.
 //
-// CA-16: the constructor takes the INTERACTOR (*usecases.CreateGreeting), never a port — the
+// CA-16: the constructor takes the INTERACTOR (*greetings.CreateGreeting), never a port — the
 // handler has no type from usecases/ports in its signature, only the transport-facing request
 // model declared right here.
 package handlers
@@ -9,7 +9,7 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"example.com/app/internal/usecases"
+	"example.com/app/internal/usecases/greetings"
 )
 
 // CreateGreetingRequest is the transport-facing request body.
@@ -19,11 +19,11 @@ type CreateGreetingRequest struct {
 
 // GreetingHandler owns the /greetings route.
 type GreetingHandler struct {
-	createGreeting *usecases.CreateGreeting
+	createGreeting *greetings.CreateGreeting
 }
 
 // NewGreetingHandler is the constructor (CA-05): takes the interactor, constructs nothing.
-func NewGreetingHandler(createGreeting *usecases.CreateGreeting) *GreetingHandler {
+func NewGreetingHandler(createGreeting *greetings.CreateGreeting) *GreetingHandler {
 	return &GreetingHandler{createGreeting: createGreeting}
 }
 

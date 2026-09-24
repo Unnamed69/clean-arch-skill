@@ -13,8 +13,8 @@ Go package names cannot contain `_` or `-`, so ring directory names are single l
 | Ring | Directory | Notes |
 |---|---|---|
 | utils | `internal/utils/` | stdlib only, one category per file |
-| domain | `internal/domain/entities/`, `internal/domain/rules/` | pure |
-| usecases | `internal/usecases/`, `internal/usecases/ports/`, `internal/usecases/dto/` | ports own the records crossing them |
+| domain | `internal/domain/entities/`, `internal/domain/identity/` | what stays true without this service (CA-20); no `rules/` grab-bag |
+| usecases | `internal/usecases/<feature>/`, `internal/usecases/ports/`, `internal/usecases/dto/` | a feature package holds its interactors + the pure policies they compose; cross-cutting interactors at the root; ports own the records crossing them |
 | interfaces | `internal/interfaces/http/handlers/` (or `cli/`, `grpc/`…) | sibling of infrastructure |
 | infrastructure | `internal/infrastructure/providers/`, `internal/infrastructure/repositories/` | sibling of interfaces |
 | bootstrap | `internal/bootstrap/` | `wire.go` (`ContainerBuilder.Wire()`) + `Container` (`Start`/`Close`) + `Server` |
@@ -107,7 +107,9 @@ prefix-with-slash-boundary is the one matching rule needed).
 | CA-16 handlers-take-interactors | `CheckCA16` | `go test ./... -run 'TestArchitecture/CA-16'` |
 | CA-17 drivers-outside-use-cases | `CheckCA17` (Go form below) | `go test ./... -run 'TestArchitecture/CA-17'` |
 | CA-18 queries-outside-code (recommended) | `CheckCA18` — returns `nil` (n/a, never FAIL) unless `Config.QueriesDir` is set | `go test ./... -run 'TestArchitecture/CA-18'` |
-| CA-19 support-helpers-typechecked (recommended) | not a separate check — `go vet ./...` + `go build ./...` (which includes `internal/testsupport`, imported by the tests in `internal/usecases` and `internal/bootstrap`) already fails on a fake's constructor-arity drift, since Go's compiler enforces argument counts/types at every call site, including test files | `go build ./... && go vet ./...` |
+| CA-19 support-helpers-typechecked (recommended) | not a separate check — `go vet ./...` + `go build ./...` (which includes `internal/testsupport`, imported by the tests in `internal/usecases/<feature>` and `internal/bootstrap`) already fails on a fake's constructor-arity drift, since Go's compiler enforces argument counts/types at every call site, including test files | `go build ./... && go vet ./...` |
+| CA-20 domain-holds-enterprise-knowledge | review — list domain classes with their consumers | (no check function) |
+| CA-21 adapters-take-data-not-policy | `CheckCA21` (Go form below) | `go test ./... -run 'TestArchitecture/CA-21'` |
 
 Everything else in `rules.md` for each rule (the "why", the smell, the full fix) is prose; the
 table above is the mechanical half only.
@@ -269,13 +271,31 @@ watches `ctx.Done()`, and flagging that would be a false positive on the templat
 
 Two shapes, both scoped to `usecases/`:
 
-- `for {}` — no `Cond`, `Init`, or `Post` clause — whose body contains no `break`/`return` ANYWHERE
-  in it (a simple `ast.Inspect` over the whole body, not limited to the loop's own nesting level —
-  a coarser check than the TS kit's "own break at this nesting level" precision fix; a `break`
-  belonging to an inner `switch`/`select`/loop inside the outer `for {}` would be miscredited to
-  the outer loop and suppress a real finding. Documented as a known gap, not silently accepted —
-  see "Divergences" below).
-- `time.Tick(...)` / `time.NewTicker(...)` — package-qualified call, anywhere under `usecases/`.
+- `for {}` — no `Cond`, `Init`, or `Post` clause — whose body WAITS ON THE CLOCK OR THE WORLD:
+  `time.Sleep(...)`, `time.After(...)`, `time.Tick(...)`, a receive from a `.C` ticker/timer
+  channel (`<-t.C`), `<-ctx.Done()`, or any `select` statement anywhere in the body. `break`/
+  `return` no longer exempts a loop — a daemon that breaks on a stop flag is still a daemon
+  (rules.md CA-17 Tripwire; the earlier shape exempted any loop with its own `break`, which let
+  exactly that daemon through). A synchronous `for {}` with no wait signal (a greedy match/scan
+  loop, `break` or not) stays legal and is not flagged. The body scan (`loopBodyWaits`) does not
+  descend into a nested `*ast.FuncLit` (closure) body, so a loop that merely constructs a callback
+  which itself waits is not miscredited to the outer loop.
+- `time.Tick(...)` / `time.NewTicker(...)` — package-qualified call, anywhere under `usecases/`
+  (this shape is independent of the loop-body scan above; it fires even outside a `for {}`).
+
+## CA-21 Go form
+
+Scope: `infrastructure/providers/` and `infrastructure/repositories/` (`Config.ProvidersDir`,
+`Config.RepositoriesDir`); every other `infrastructure/` file (a driver — CA-17's exception,
+exists to call an interactor inward) is exempt. For each import in scope that resolves to the
+`usecases` ring (`Ctx.RingOfImport`), it must match — by exact path or `/`-boundary prefix, same
+matching rule as RP-2's `thirdPartyAllowed` — one of four contract sub-packages: `Config.PortsDir`
+(`usecases/ports`), `Config.DtoDir` (`usecases/dto`), `Config.ErrorsDir` (`usecases/errors`),
+`Config.ConfigDir` (`usecases/config`). Any other `usecases` import (the root `usecases` package,
+a feature package under `usecases/<feature>/`, or any future sub-package outside the four) fails.
+`DtoDir`/`ErrorsDir`/`ConfigDir` need not exist on disk — the template ships none of the last two
+yet, so the check simply never matches that prefix; a project adopts them by creating the package
+at the configured path, no check-side change needed.
 
 ## Unlayered / smell-scan mode
 
@@ -316,7 +336,7 @@ Apply this mutation, run `go test ./... -run 'TestArchitecture/CA-06'`, see it f
 `file:line`, then revert:
 
 ```go
-// internal/usecases/create_greeting.go — add a free function outside utils/
+// internal/usecases/greetings/create_greeting.go — add a free function outside utils/
 func debugDump(x string) {
 	println(x)
 }
@@ -324,8 +344,10 @@ func debugDump(x string) {
 
 (CA-06 was picked because it needs no live dependency and no existing type to break — the smallest
 mutation that proves the tripwire fires, same reason the Python/TS kits picked it. Verified during
-Part B's gate: planting this produced `FAIL CA-06 no-free-functions internal/usecases/create_greeting.go:49`;
-reverting returned the suite to green.)
+Part B's gate: planting this produced `FAIL CA-06 no-free-functions internal/usecases/greetings/create_greeting.go:49`;
+reverting returned the suite to green. Path updated from the flat `internal/usecases/create_greeting.go`
+after the interactor moved into its own feature package, `internal/usecases/greetings/` — see
+§Ring directories and the "Template reshaped to the new layer map" note below.)
 
 ## Hook commands
 
@@ -397,11 +419,15 @@ S1→S4). Read-only; never writes except `--write-baseline`.
   "single dependency, no build step, works on any repo with no setup" property this tool is
   designed to preserve would be lost. Left as a documented gap, same category as the TS kit's own
   CA-12 "optional-chaining on a port-typed field" gap.
-- **CA-17's "own break at this nesting level"** — the Go check's `bodyHasBreakOrReturn` scans the
-  WHOLE loop body via `ast.Inspect`, unlike the TS kit's nesting-aware `_OwnBreakFinder`. A `break`
-  inside a nested `switch`/`select`/inner-loop would be miscredited to the outer `for {}` and
-  suppress a real finding. Not fixed in this pass — noted here rather than silently accepted; a
-  future pass should port the TS kit's nesting-boundary walk.
+- **CA-17's former "own break at this nesting level" gap is now moot** — the earlier check
+  (`bodyHasBreakOrReturn`) scanned the whole loop body for ANY `break`/`return` and used that to
+  EXEMPT the loop, which meant a `break` belonging to a nested `switch`/`select`/inner-loop could
+  be miscredited to the outer `for {}` and suppress a real finding. The rewritten check
+  (`loopBodyWaits`) no longer treats `break`/`return` as exempting at all (rules.md CA-17
+  Tripwire), so there is nothing left for that shape to falsely suppress. `loopBodyWaits` still
+  scans the WHOLE body (not nesting-limited) for its WAIT signals, but crediting a wait found
+  inside a nested `switch`/inner-loop to the outer daemon loop is the correct call, not a gap — the
+  only boundary it respects is not descending into a nested `*ast.FuncLit` (closure) body.
 - **CA-19** — the compiler already covers it (`go vet`/`go build`/`go test`), same as the TS kit's
   reliance on `tsc --noEmit`; no separate Go check exists.
 - **CA-02's "framework-free" as applied to `utils/`** — deliberately NOT scoped there (see
@@ -428,11 +454,11 @@ S1→S4). Read-only; never writes except `--write-baseline`.
    downgrade because their equivalent patterns (`app.state`, `request.app`, `ctx.Value(key)` for
    Python; `app.locals`, `globalThis.x =` for TS) don't have as common a legitimate-use twin in
    those ecosystems' idiom.
-4. **Fixture-per-rule isolation set is 15 rules, not all 19** — matches the Python kit's ACTUAL
+4. **Fixture-per-rule isolation set is 16 rules, not all 21** — matches the Python kit's ACTUAL
    `MECHANICAL_FIXTURES` scope (12 rules: CA-01/03/05/06/09/10/11/12/13/15/16/17), not a
-   19-rule ideal neither reference kit reaches either. The Go kit adds CA-02, CA-07, and CA-14 on
-   top of the Python set (verified each is cleanly isolable — no co-firing with CA-01 — before
-   adding); it omits CA-04 and CA-08 for the SAME reason the Python kit implicitly does: both
+   21-rule ideal neither reference kit reaches either. The Go kit adds CA-02, CA-07, CA-14, and
+   CA-21 on top of the Python set (verified each is cleanly isolable — no co-firing with CA-01 —
+   before adding); it omits CA-04 and CA-08 for the SAME reason the Python kit implicitly does: both
    inherently co-fire with CA-01 (CA-04: `usecases`→`infrastructure` is always also a CA-01 rank
    violation) or CA-08 (a disallowed-ring settings import is always ALSO an outward-rank import
    when the importing ring outranks `infrastructure`... and when it does not, e.g. same-ring, it

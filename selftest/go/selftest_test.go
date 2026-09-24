@@ -64,21 +64,27 @@ func ruleIDSet(ids map[string]bool) []string {
 // ---- one fixture per mechanical rule: exactly that rule id, nothing else ----
 
 var mechanicalFixtures = map[string]string{
-	"ca01_dependency_rule":          "CA-01",
-	"ca02_framework_free_core":      "CA-02",
-	"ca03_utils_bottom":             "CA-03",
-	"ca05_new_constructs_new":       "CA-05",
-	"ca06_free_function":            "CA-06",
-	"ca07_repo_imports_driver":      "CA-07",
-	"ca09_service_locator":          "CA-09",
-	"ca10_recover_swallows_boot":    "CA-10",
-	"ca11_two_result_port":          "CA-11",
-	"ca12_anon_interface_fallback":  "CA-12",
-	"ca13_nil_check_receiver":       "CA-13",
-	"ca14_bootstrap_calls_survivor": "CA-14",
-	"ca15_wiring_dials":             "CA-15",
-	"ca16_handler_imports_port":     "CA-16",
-	"ca17_infinite_loop":            "CA-17",
+	"ca01_dependency_rule":            "CA-01",
+	"ca02_framework_free_core":        "CA-02",
+	"ca03_utils_bottom":               "CA-03",
+	"ca05_new_constructs_new":         "CA-05",
+	"ca06_free_function":              "CA-06",
+	"ca07_repo_imports_driver":        "CA-07",
+	"ca09_service_locator":            "CA-09",
+	"ca10_recover_swallows_boot":      "CA-10",
+	"ca11_two_result_port":            "CA-11",
+	"ca12_anon_interface_fallback":    "CA-12",
+	"ca13_nil_check_receiver":         "CA-13",
+	"ca14_bootstrap_calls_survivor":   "CA-14",
+	"ca15_wiring_dials":               "CA-15",
+	"ca16_handler_imports_port":       "CA-16",
+	"ca17_infinite_loop":              "CA-17",
+	// A daemon that breaks on a stop flag is still a daemon (rules.md CA-17 Tripwire): the
+	// earlier check exempted any loop with its own break, letting this exact shape through. The
+	// violation lives two levels under usecases/ (internal/usecases/daemon/) to also prove the
+	// ring scan is not limited to the usecases/ root.
+	"ca17_daemon_break_on_stop_flag": "CA-17",
+	"ca21_adapter_imports_policy":    "CA-21",
 }
 
 func TestFixtureYieldsExactlyItsRule(t *testing.T) {

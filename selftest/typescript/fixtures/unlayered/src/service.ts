@@ -9,9 +9,10 @@ export class Thing {
     this.db = new Database(); // constructor instantiates its own collaborator (CA-05 shape)
   }
 
-  run(): void {
+  async run(): Promise<void> {
     while (true) {
-      // unbounded scheduling loop outside any driver (CA-17 shape)
+      // unbounded scheduling loop outside any driver, and the body waits (CA-17 shape)
+      await Promise.resolve();
     }
   }
 

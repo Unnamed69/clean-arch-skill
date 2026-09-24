@@ -215,6 +215,57 @@ func CheckCA08(c *Ctx) []Finding {
 	return findings
 }
 
+// CA-21 adapters-take-data-not-policy: infrastructure/providers and infrastructure/repositories
+// import from usecases only the contract — ports, dto, errors, config — never an interactor or a
+// policy module. The interactor computes WHAT to ask; the adapter decides only HOW to ask its
+// backend. Drivers (CA-17) are exempt: they live under infrastructure/ but outside providers/ and
+// repositories/, so they never enter this scan.
+func CheckCA21(c *Ctx) []Finding {
+	var findings []Finding
+	providersPrefix := c.Config.SrcRoot + "/" + c.Config.ProvidersDir + "/"
+	repositoriesPrefix := c.Config.SrcRoot + "/" + c.Config.RepositoriesDir + "/"
+	allowed := []string{
+		c.ModulePath + "/" + c.Config.SrcRoot + "/" + c.Config.PortsDir,
+		c.ModulePath + "/" + c.Config.SrcRoot + "/" + c.Config.DtoDir,
+		c.ModulePath + "/" + c.Config.SrcRoot + "/" + c.Config.ErrorsDir,
+		c.ModulePath + "/" + c.Config.SrcRoot + "/" + c.Config.ConfigDir,
+	}
+	for _, f := range c.Files() {
+		if f.Ring != "infrastructure" {
+			continue
+		}
+		if !strings.HasPrefix(f.Rel, providersPrefix) && !strings.HasPrefix(f.Rel, repositoriesPrefix) {
+			continue // a driver — CA-17's exception, exists to call an interactor inward
+		}
+		for _, imp := range f.Imports {
+			if c.RingOfImport(imp.Path) != "usecases" {
+				continue
+			}
+			if usecasesContractImport(allowed, imp.Path) {
+				continue
+			}
+			findings = append(findings, Finding{
+				RuleID: "CA-21", Name: "adapters-take-data-not-policy", Path: f.Rel, Line: imp.Line,
+				What:   fmt.Sprintf("adapter imports usecases policy/interactor module: %s", imp.Path),
+				Fix:    "pass the computed inputs as a named record through the port; the interactor decides WHAT",
+				Symbol: imp.Path,
+			})
+		}
+	}
+	return findings
+}
+
+// usecasesContractImport reports whether importPath is one of the contract sub-packages
+// (ports/dto/errors/config) or a nested path under one of them.
+func usecasesContractImport(allowed []string, importPath string) bool {
+	for _, a := range allowed {
+		if importPath == a || strings.HasPrefix(importPath, a+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 // CA-16 handlers-take-interactors: interfaces/http/handlers never imports usecases/ports
 // directly (indirect via an interactor is the design and is allowed).
 func CheckCA16(c *Ctx) []Finding {

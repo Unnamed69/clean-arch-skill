@@ -6,7 +6,7 @@ import (
 	"context"
 
 	"example.com/app/internal/interfaces/http/handlers"
-	"example.com/app/internal/usecases"
+	"example.com/app/internal/usecases/greetings"
 )
 
 // Lifecycle is the only thing Container needs from a provider — both halves, so "everything
@@ -20,14 +20,14 @@ type Lifecycle interface {
 // (CA-15).
 type Container struct {
 	providers      []Lifecycle // boot order; Start walks it, Close reverses it
-	CreateGreeting *usecases.CreateGreeting
+	CreateGreeting *greetings.CreateGreeting
 	Handlers       []handlers.Handler
 
 	opened []Lifecycle // providers actually opened so far — closed on a failed Start, or by Close
 }
 
 // NewContainer is the constructor (CA-05): built only by Wire(), takes every field as a param.
-func NewContainer(providers []Lifecycle, createGreeting *usecases.CreateGreeting, hs []handlers.Handler) *Container {
+func NewContainer(providers []Lifecycle, createGreeting *greetings.CreateGreeting, hs []handlers.Handler) *Container {
 	return &Container{providers: providers, CreateGreeting: createGreeting, Handlers: hs}
 }
 

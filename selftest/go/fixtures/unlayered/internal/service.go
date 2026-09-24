@@ -1,7 +1,10 @@
 // A tiny vibe-coded package: no ring directories at all, several smells at once.
 package service
 
-import "os"
+import (
+	"os"
+	"time"
+)
 
 type Database struct{}
 
@@ -19,7 +22,8 @@ func NewDatabase() *Database {
 
 func (t *Thing) Run() {
 	for {
-		// unbounded scheduling loop outside any driver (CA-17 shape)
+		// unbounded scheduling loop outside any driver, waiting on the clock (CA-17 shape)
+		time.Sleep(time.Second)
 	}
 }
 

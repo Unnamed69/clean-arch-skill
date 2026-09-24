@@ -17,6 +17,10 @@ Enforcement mechanics (ratchet baseline, registration points) from `references/e
 - Brief per packet: rule ids in force, exact files, the gate command, the tripwire to add or tighten, the characterization tests that must stay green.
 - Main session after every packet: read the diff, rerun the full gate itself (never trust the report alone), run integration tests when a constructor signature changed (CA-19), then brief the next packet.
 - Write large specs to files and pass the path; do not stream them as one giant tool payload.
+- Every packet brief carries the same common-rules file: pure refactor, no test assertion weakened, the exact gate (only the project's real gate tools — an agent told to run a formatter the repo doesn't use reformats unrelated lines), no git writes, and **"if a tripwire fires and this packet doesn't cover it, STOP and report file, test and why — never edit the check"**. chat-v2: an agent exempted every `while True` with a `break` to get a move green, and reported it as "strictly more precise".
+- Checkpoint between packets with `git add -A` (stage, don't commit): the next packet's work is then exactly the unstaged diff, and a rejected packet is `git checkout -- <files>` back to the checkpoint.
+- Verify a "pure move" mechanically, not by reading: rename similarity in `git diff -M --cached`, or an AST comparison of every moved function against `HEAD` (chat-v2's 983-line builder split: 37 identical, 7 differing only by `self.`→`run.`).
+- Give every packet whose premise is a judgement call (where a parser belongs, whether a port changes) an investigate-first step 0 with an explicit STOP condition, and re-judge the premise yourself when the report lands. The orchestrator's packet can be the wrong one (chat-v2 P7 moved a schema reader into a generic adapter; rejected, re-homed beside the schema).
 
 ## Step 0 — freeze behaviour
 
@@ -47,6 +51,10 @@ Walk the code for each smell below; record `file:line` → rule id in the plan.
 | Async boot that opens things while constructing | CA-15, CA-14 |
 | `while True` + sleep in business code | CA-17 |
 | Duplicated private helpers | CA-03 |
+| A `domain/rules/` (or `domain/services/`) folder of pure classes each used by one feature; tuned constants in domain | CA-20 |
+| A third-party library (NLP, ML, parsing) imported by a "pure" domain class | CA-02, CA-20 |
+| An adapter constructed with a use-case class, or reading constants off an algorithm class | CA-21, CA-20 |
+| A stateless helper reached through an injected service instance | CA-03 |
 
 Done when: every hit is listed with a rule id and the step that fixes it.
 
@@ -97,6 +105,16 @@ Done when: CA-07/08 baseline entries = 0; import contract passes with no cache; 
 
 Done when: all remaining non-S4 baseline entries = 0; gate green.
 
+## Step 6b — place code by what it means, not by whether it is pure
+
+1. List every class under `domain/` with its consumers. Keep entities, value objects, id spellings and shared vocabularies; move each pipeline policy to `use_cases/<feature>/` beside the interactor that composes it (CA-20). Interactors join their feature folder too; cross-cutting ones stay at the root.
+2. Shared constants reached off an algorithm class → a domain vocabulary module; adapters stop importing policy and take computed inputs as a named record through the port (CA-21).
+3. Third-party capability found in domain → port + adapter (CA-01/CA-02); stateless helpers → `utils/` (CA-03).
+4. Before each move, list the directory-scoped tripwires on both sides of it (`rules.md` Tripwire hygiene): code moving in may trip one; code moving out may leave one scanning nothing. Widen scopes in the same commit.
+5. Splitting a big module into a package: re-export the public names from the package `__init__`/index so callers and tests stay unchanged; break import cycles with type-only imports, never with an import inside a method.
+
+Done when: no domain class has a single-feature consumer without a recorded reason; CA-21 green; tests of moved code moved with it and unchanged except imports.
+
 ## Step 7 — tighten
 
 1. Delete the baseline file and ratchet mode; every check is hard.
@@ -121,3 +139,6 @@ Each line cost chat-v2 a re-plan or a re-review.
 - **Name/file mismatch ignored for two refactors.** `IndexScheduler` in `index_sweep_coordinator.py` hid a driver in a use case. → Treat a class/file name mismatch as a survey finding.
 - **Stale cached import check.** A cached `lint-imports` reported "kept" for a changed file. → Run import contracts with no cache in the suite.
 - **Relocate vs split.** Moving the scheduler class whole would have broken CA-01 (a handler calls its policy half). → When a class straddles rings, split along the seam; move only the outer half.
+- **"Pure" used as the test for domain.** The layer map said "domain = entities + rules (pure)", so 11 of 13 `domain/rules/` classes were one feature's pipeline, and that hid an NLP library in the core, an adapter importing policy, and lane names owned by an algorithm. → CA-20's question ("true without this service?") from step 1; no `rules/` grab-bag directory.
+- **Deny-list for the core.** `lingua` passed a forbidden-modules contract nobody had updated. → CA-02 as an allow-list.
+- **A tripwire's own escape hatch.** CA-17 exempted loops with a `break`; a packet agent widened the same hole in a project. → Tripwires flag the shape (waits on the clock), never "has a way out"; probe the closest evasion when rewriting one.

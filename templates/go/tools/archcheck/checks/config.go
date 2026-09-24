@@ -90,6 +90,14 @@ type Config struct {
 	BootstrapDir    string `json:"bootstrap_dir"`
 	CmdDir          string `json:"cmd_dir"` // relative to the REPO ROOT, not SrcRoot — Go's entry point lives outside internal/
 
+	// CA-21: the use-cases sub-packages an adapter (provider/repository) may import directly —
+	// the contract, never an interactor or a policy module. Mirrors PortsDir's shape; DtoDir/
+	// ErrorsDir/ConfigDir need not exist on disk (a project that has none of them simply never
+	// matches that prefix).
+	DtoDir    string `json:"dto_dir"`
+	ErrorsDir string `json:"errors_dir"`
+	ConfigDir string `json:"usecases_config_dir"`
+
 	// CA-08: the settings package's import path suffix (after the module path) and the rings
 	// allowed to import it besides "ring == infrastructure && path startswith ProvidersDir/".
 	SettingsPackage      string   `json:"settings_package"`
@@ -146,6 +154,10 @@ func DefaultConfig() Config {
 		BootstrapDir:    "bootstrap",
 		CmdDir:          "cmd",
 
+		DtoDir:    "usecases/dto",
+		ErrorsDir: "usecases/errors",
+		ConfigDir: "usecases/config",
+
 		SettingsPackage:      "internal/infrastructure",
 		SettingsAllowedRings: []string{"bootstrap"},
 
@@ -171,5 +183,6 @@ var Severity = map[string]string{
 	"CA-06": "S3", "CA-07": "S1", "CA-08": "S2", "CA-09": "S1", "CA-10": "S2",
 	"CA-11": "S2", "CA-12": "S2", "CA-13": "S2", "CA-14": "S2", "CA-15": "S1",
 	"CA-16": "S1", "CA-17": "S3", "CA-18": "S4", "CA-19": "S4",
+	"CA-20": "S3", "CA-21": "S1",
 	"RP-1": "S1", "RP-3": "S1", "RP-4": "S1", "RP-5": "S1",
 }

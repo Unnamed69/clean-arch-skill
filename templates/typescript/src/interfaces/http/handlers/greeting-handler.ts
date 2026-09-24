@@ -8,7 +8,7 @@
  */
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import type { CreateGreeting } from "../../../use-cases/create-greeting";
+import type { CreateGreeting } from "../../../use-cases/greetings/create-greeting";
 import type { Handler } from "./handler";
 
 const createGreetingRequest = z.object({ name: z.string() });

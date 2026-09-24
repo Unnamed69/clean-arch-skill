@@ -8,7 +8,7 @@
  * without monkeypatching a module import (CA-05's constructor-injection idiom, applied to the
  * composition root itself).
  */
-import { GreetingPolicy } from "../domain/rules/greeting-policy";
+import { GreetingPolicy } from "../use-cases/greetings/greeting-policy";
 import type { Env } from "../infrastructure/env";
 import { HttpNotifierProvider } from "../infrastructure/providers/notifier/http-notifier-provider";
 import { InMemoryStoreProvider } from "../infrastructure/providers/store/in-memory-store-provider";
@@ -16,7 +16,7 @@ import { HttpNotifierRepository } from "../infrastructure/repositories/notifier/
 import { GreetingRepository } from "../infrastructure/repositories/store/greeting-repository";
 import { GreetingHandler } from "../interfaces/http/handlers/greeting-handler";
 import type { Handler } from "../interfaces/http/handlers/handler";
-import { CreateGreeting } from "../use-cases/create-greeting";
+import { CreateGreeting } from "../use-cases/greetings/create-greeting";
 import { NoNotifier } from "../use-cases/ports/notifier";
 import type { Notifier } from "../use-cases/ports/notifier";
 import { Container, type Lifecycle } from "./container";

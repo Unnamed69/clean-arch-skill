@@ -272,7 +272,7 @@ class Ctx:
 
 
 # =====================================================================================
-# Import edges (shared by CA-01, CA-02, CA-03, CA-04, CA-07, CA-08, CA-16)
+# Import edges (shared by CA-01, CA-02, CA-03, CA-04, CA-07, CA-08, CA-16, CA-21)
 # =====================================================================================
 
 
@@ -1014,26 +1014,46 @@ def check_ca_16(ctx: Ctx) -> list[Finding]:
 # =====================================================================================
 
 
-class _OwnBreakFinder(ast.NodeVisitor):
-    """Whether a `while True:` has a `break` reachable at ITS OWN level — i.e. a bounded parse
-    loop (`while True: ...; if done: break`), not an unbounded scheduler. Overriding the nested
-    loop/function visitors as no-ops (rather than calling `generic_visit`) is what stops a break
-    belonging to an INNER loop from being counted as this one's exit."""
+_SLEEP_CALLEE_NAMES = frozenset({"sleep"})
+
+
+class _LoopWaitFinder(ast.NodeVisitor):
+    """Whether an infinite-form loop's OWN body waits on the clock or the world: any `await`
+    expression, an `async for`/`async with`, or a call whose callee name is `sleep` (`time.sleep`,
+    `asyncio.sleep`, a bare `sleep(...)`). Overriding the nested function/lambda visitors as no-ops (rather than calling
+    `generic_visit`) is what stops a wait inside a callback the loop merely SCHEDULES from
+    counting as the loop itself waiting — nested `while`/`for` loops in the SAME function are
+    still scanned, since a wait one loop down is still this frame waiting.
+
+    D (rules.md CA-17 Tripwire): the previous shape asked whether the loop had a `break` reachable
+    at its own level and exempted it — that let a daemon that breaks on a stop flag through. A
+    `break`/`return` inside no longer exempts anything; only the presence of a wait matters."""
 
     def __init__(self) -> None:
         self.found = False
 
-    def visit_Break(self, node: ast.Break) -> None:
+    def visit_Await(self, node: ast.Await) -> None:
         self.found = True
-
-    def visit_While(self, node: ast.While) -> None:
-        pass
-
-    def visit_For(self, node: ast.For) -> None:
-        pass
+        self.generic_visit(node)
 
     def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
-        pass
+        self.found = True  # iterating an async stream waits on the world
+        self.generic_visit(node)
+
+    def visit_AsyncWith(self, node: ast.AsyncWith) -> None:
+        self.found = True
+        self.generic_visit(node)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if isinstance(node.func, ast.Attribute):
+            name = node.func.attr
+        elif isinstance(node.func, ast.Name):
+            name = node.func.id
+        else:
+            name = None
+        if name in _SLEEP_CALLEE_NAMES:
+            self.found = True
+        self.generic_visit(node)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         pass
@@ -1041,14 +1061,19 @@ class _OwnBreakFinder(ast.NodeVisitor):
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         pass
 
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        pass
 
-def _is_unbounded_while_true(node: ast.While) -> bool:
-    if not (isinstance(node.test, ast.Constant) and node.test.value is True):
-        return False
-    finder = _OwnBreakFinder()
+
+def _is_infinite_form(node: ast.While) -> bool:
+    return isinstance(node.test, ast.Constant) and node.test.value is True
+
+
+def _loop_waits(node: ast.While) -> bool:
+    finder = _LoopWaitFinder()
     for stmt in node.body:
         finder.visit(stmt)
-    return not finder.found
+    return finder.found
 
 
 def check_ca_17(ctx: Ctx) -> list[Finding]:
@@ -1058,7 +1083,7 @@ def check_ca_17(ctx: Ctx) -> list[Finding]:
             continue
         lines = path.read_text(encoding="utf-8").splitlines()
         for node in ast.walk(ctx.tree(path)):
-            if isinstance(node, ast.While) and _is_unbounded_while_true(node):
+            if isinstance(node, ast.While) and _is_infinite_form(node) and _loop_waits(node):
                 findings.append(
                     Finding(
                         "CA-17",
@@ -1119,6 +1144,51 @@ def check_ca_18(ctx: Ctx) -> list[Finding] | None:
                         symbol=path.stem,
                     )
                 )
+    return findings
+
+
+# =====================================================================================
+# CA-21 adapters-take-data-not-policy
+# =====================================================================================
+
+_CA21_ALLOWED_USE_CASES_SUBMODULES = ("ports", "dto", "errors", "config")
+
+
+def check_ca_21(ctx: Ctx) -> list[Finding]:
+    """Providers and repositories may import from `use_cases` only its contract modules — never
+    an interactor or a policy module (rules.md CA-21). Drivers are exempt by construction: this
+    scans only `providers_dir`/`repositories_dir`, never the rest of `infrastructure/`."""
+    findings = []
+    providers_prefix = ctx.config.providers_dir + "/"
+    repositories_prefix = ctx.config.repositories_dir + "/"
+    use_cases_path = ctx.config.arch_rings["use_cases"]["path"].replace("/", ".")
+    use_cases_prefix = ctx.config.root_package + "." + use_cases_path
+    allowed_modules = {f"{use_cases_prefix}.{sub}" for sub in _CA21_ALLOWED_USE_CASES_SUBMODULES}
+
+    for path in ctx.py_files():
+        rel = path.relative_to(ctx.src_root).as_posix()
+        if not (rel.startswith(providers_prefix) or rel.startswith(repositories_prefix)):
+            continue
+        for edge in collect_imports(ctx.tree(path)):
+            if edge.type_only:
+                continue
+            if ctx.ring_of_module(edge.module) != "use_cases":
+                continue
+            if any(edge.module == m or edge.module.startswith(m + ".") for m in allowed_modules):
+                continue
+            findings.append(
+                Finding(
+                    "CA-21",
+                    "adapters-take-data-not-policy",
+                    ctx.relpath(path),
+                    edge.lineno,
+                    f"adapter imports use_cases module `{edge.module}` directly — only "
+                    "ports/dto/errors/config are allowed",
+                    "pass the computed inputs as a named record through the port; the interactor "
+                    "decides WHAT",
+                    symbol=path.stem,
+                )
+            )
     return findings
 
 
@@ -1207,6 +1277,7 @@ MECHANICAL_CHECKS = {
     "CA-16": check_ca_16,
     "CA-17": check_ca_17,
     "CA-18": check_ca_18,  # returns None (n/a) when not adopted
+    "CA-21": check_ca_21,
 }
 
 SEVERITY = {
@@ -1229,6 +1300,8 @@ SEVERITY = {
     "CA-17": "S3",
     "CA-18": "S4",
     "CA-19": "S4",
+    "CA-20": "S3",  # review-only (rules.md); no mechanical check, kept here for report ranking
+    "CA-21": "S1",
     "RP-1": "S1",
     "RP-3": "S1",
     "RP-4": "S1",
@@ -1322,7 +1395,7 @@ def _smell_scan(ctx: Ctx) -> list[Finding]:
             continue
         lines = path.read_text(encoding="utf-8").splitlines()
         for node in ast.walk(ctx.tree(path)):
-            if isinstance(node, ast.While) and _is_unbounded_while_true(node):
+            if isinstance(node, ast.While) and _is_infinite_form(node) and _loop_waits(node):
                 findings.append(
                     Finding(
                         "CA-17",

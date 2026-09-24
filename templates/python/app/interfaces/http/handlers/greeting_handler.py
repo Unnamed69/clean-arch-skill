@@ -10,8 +10,8 @@ from __future__ import annotations
 from fastapi import APIRouter
 from pydantic import BaseModel
 
-from app.use_cases.create_greeting import CreateGreeting
 from app.use_cases.dto.greeting_response import GreetingResponse
+from app.use_cases.greetings.create_greeting import CreateGreeting
 
 
 class CreateGreetingRequest(BaseModel):

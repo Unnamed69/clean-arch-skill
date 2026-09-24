@@ -1,3 +1,4 @@
+import asyncio
 from dataclasses import dataclass
 
 
@@ -11,5 +12,5 @@ class BadLoop:
         pass
 
     async def run(self) -> None:
-        while True:  # CA-17 violation: a scheduling loop belongs in infrastructure/
-            pass
+        while True:  # CA-17 violation: waits on the clock, belongs in infrastructure/
+            await asyncio.sleep(1)

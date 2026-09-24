@@ -6,14 +6,13 @@
 package bootstrap
 
 import (
-	"example.com/app/internal/domain/rules"
 	"example.com/app/internal/infrastructure"
 	provnotifier "example.com/app/internal/infrastructure/providers/notifier"
 	provstore "example.com/app/internal/infrastructure/providers/store"
 	reponotifier "example.com/app/internal/infrastructure/repositories/notifier"
 	repostore "example.com/app/internal/infrastructure/repositories/store"
 	"example.com/app/internal/interfaces/http/handlers"
-	"example.com/app/internal/usecases"
+	"example.com/app/internal/usecases/greetings"
 	"example.com/app/internal/usecases/ports"
 )
 
@@ -41,8 +40,8 @@ func (b *ContainerBuilder) Wire() *Container {
 	store := repostore.NewGreetingRepository(storeProvider)
 
 	notifier, providers := b.notifier(settings, providers)
-	policy := rules.NewGreetingPolicy(settings.GreetingMaxNameLength)
-	createGreeting := usecases.NewCreateGreeting(store, notifier, policy)
+	policy := greetings.NewGreetingPolicy(settings.GreetingMaxNameLength)
+	createGreeting := greetings.NewCreateGreeting(store, notifier, policy)
 
 	hs := []handlers.Handler{handlers.NewGreetingHandler(createGreeting)}
 

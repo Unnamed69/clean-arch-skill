@@ -1388,48 +1388,67 @@ export function checkCA16(ctx: Ctx): Finding[] {
 // =====================================================================================
 // CA-17 drivers-outside-use-cases
 //
-// `_OwnBreakFinder`'s TS twin: a `while (true)`/`for (;;)` is unbounded UNLESS it has a `break`
-// reachable at its OWN level — visiting stops at a nested loop or function boundary so an inner
-// loop's break is never credited to the outer one.
+// D correction: the first version exempted an infinite-form loop that had its OWN `break`
+// (`_OwnBreakFinder`'s TS twin) — that let a daemon that breaks on a stop flag through unflagged.
+// The shape that actually matters is whether the loop WAITS ON THE CLOCK OR THE WORLD: `await`, or
+// a call to `setTimeout`/a callee named `sleep`/`delay`. A `break`/`return` inside no longer
+// exempts a waiting loop. A synchronous infinite-form loop with no wait (a greedy match/scan loop,
+// `break` or not) stays legal — it is a parse loop, not a driver. `bodyWaits` does not descend into
+// nested function/lambda/closure bodies (a wait inside a callback passed to the loop is not the
+// LOOP waiting), but DOES descend into nested loops — those still run on the same synchronous
+// control flow as the outer one.
 // =====================================================================================
 
-function hasOwnBreak(ts: TSModule, body: TSNode): boolean {
+const WAIT_CALL_NAMES = new Set(["setTimeout", "sleep", "delay"]);
+
+function calleeName(ts: TSModule, node: import("typescript").CallExpression, sf: TSSourceFile): string | null {
+  const expr = node.expression;
+  if (ts.isIdentifier(expr)) return expr.text;
+  if (ts.isPropertyAccessExpression(expr)) return expr.name.getText(sf);
+  return null;
+}
+
+function bodyWaits(ts: TSModule, body: TSNode, sf: TSSourceFile): boolean {
   let found = false;
-  const stopKinds = new Set([
-    ts.SyntaxKind.WhileStatement,
-    ts.SyntaxKind.ForStatement,
-    ts.SyntaxKind.ForInStatement,
-    ts.SyntaxKind.ForOfStatement,
+  const functionKinds = new Set([
     ts.SyntaxKind.FunctionDeclaration,
     ts.SyntaxKind.FunctionExpression,
     ts.SyntaxKind.ArrowFunction,
     ts.SyntaxKind.MethodDeclaration,
+    ts.SyntaxKind.GetAccessor,
+    ts.SyntaxKind.SetAccessor,
   ]);
   const visit = (n: TSNode): void => {
     if (found) return;
-    if (n.kind === ts.SyntaxKind.BreakStatement) {
-      found = true;
+    if (n.kind === ts.SyntaxKind.AwaitExpression || (ts.isForOfStatement(n) && n.awaitModifier)) {
+      found = true; // `for await (...)` waits on the stream without an AwaitExpression node
       return;
     }
-    if (stopKinds.has(n.kind)) return;
+    if (ts.isCallExpression(n)) {
+      const name = calleeName(ts, n, sf);
+      if (name && WAIT_CALL_NAMES.has(name)) {
+        found = true;
+        return;
+      }
+    }
+    // Do not descend into a nested function/lambda/closure body — a wait INSIDE a callback the
+    // loop merely passes along is not the loop itself waiting. Nested loops are NOT a boundary:
+    // they share the outer loop's own synchronous control flow.
+    if (functionKinds.has(n.kind)) return;
     ts.forEachChild(n, visit);
   };
-  if (ts.isBlock(body)) {
-    for (const stmt of body.statements) visit(stmt);
-  } else {
-    visit(body);
-  }
+  visit(body);
   return found;
 }
 
-function isUnboundedLoop(ts: TSModule, node: TSNode): boolean {
+function isUnboundedLoop(ts: TSModule, node: TSNode, sf: TSSourceFile): boolean {
   if (ts.isWhileStatement(node)) {
     if (node.expression.kind !== ts.SyntaxKind.TrueKeyword) return false;
-    return !hasOwnBreak(ts, node.statement);
+    return bodyWaits(ts, node.statement, sf);
   }
   if (ts.isForStatement(node)) {
     if (node.initializer || node.condition || node.incrementor) return false;
-    return !hasOwnBreak(ts, node.statement);
+    return bodyWaits(ts, node.statement, sf);
   }
   return false;
 }
@@ -1442,7 +1461,7 @@ export function checkCA17(ctx: Ctx): Finding[] {
     const sf = ctx.sourceFile(file);
     const lines = sf.text.split("\n");
     const visit = (node: TSNode): void => {
-      if ((ts.isWhileStatement(node) || ts.isForStatement(node)) && isUnboundedLoop(ts, node)) {
+      if ((ts.isWhileStatement(node) || ts.isForStatement(node)) && isUnboundedLoop(ts, node, sf)) {
         const line = ctx.lineOf(node, sf);
         findings.push(
           makeFinding(
@@ -1515,6 +1534,56 @@ export function checkCA18(ctx: Ctx): Finding[] | null {
       ts.forEachChild(node, visit);
     };
     visit(sf);
+  }
+  return findings;
+}
+
+// =====================================================================================
+// CA-21 adapters-take-data-not-policy
+//
+// D: `infrastructure/providers/` and `infrastructure/repositories/` may import from the use-cases
+// ring only its contract: `ports/`, `dto/`, `errors`, `config` (direct imports). An adapter that
+// imports an interactor or a policy module (e.g. a feature folder under `use-cases/<feature>/`)
+// decides WHAT to ask its backend, which is the interactor's job — the interactor computes the
+// inputs and passes them through the port as data. Drivers (anything in `infrastructure/` outside
+// providers/ and repositories/, CA-17's exception) are exempt by definition: they exist to call an
+// interactor inward.
+// =====================================================================================
+
+const CA21_ALLOWED_USE_CASES_MODULES = new Set(["ports", "dto", "errors", "config"]);
+
+function isAllowedUseCasesImport(ctx: Ctx, targetRel: string): boolean {
+  const useCasesTop = ctx.config.archRings["use-cases"]?.path.split("/")[0] ?? "use-cases";
+  const prefix = `${useCasesTop}/`;
+  if (!targetRel.startsWith(prefix)) return false;
+  const rest = targetRel.slice(prefix.length);
+  const firstSegment = (rest.split("/")[0] ?? "").replace(/\.tsx?$/, "");
+  return CA21_ALLOWED_USE_CASES_MODULES.has(firstSegment);
+}
+
+export function checkCA21(ctx: Ctx): Finding[] {
+  const findings: Finding[] = [];
+  const providersPrefix = `${ctx.config.providersDir}/`;
+  const repositoriesPrefix = `${ctx.config.repositoriesDir}/`;
+  for (const file of ctx.files()) {
+    const rel = toPosix(path.relative(ctx.srcRoot, file));
+    if (!rel.startsWith(providersPrefix) && !rel.startsWith(repositoriesPrefix)) continue;
+    for (const edge of ctx.importEdges(file)) {
+      if (edge.typeOnly || edge.resolvedRing !== "use-cases" || !edge.resolvedPath) continue;
+      const targetRel = toPosix(path.relative(ctx.srcRoot, edge.resolvedPath));
+      if (isAllowedUseCasesImport(ctx, targetRel)) continue;
+      findings.push(
+        makeFinding(
+          "CA-21",
+          "adapters-take-data-not-policy",
+          ctx.relPath(file),
+          edge.line,
+          `adapter imports use-cases module \`${edge.specifier}\` directly (only ports/dto/errors/config are allowed)`,
+          "pass the computed inputs as a named record through the port; the interactor decides WHAT",
+          stem(file),
+        ),
+      );
+    }
   }
   return findings;
 }
@@ -1611,6 +1680,7 @@ export const MECHANICAL_CHECKS: Record<string, (ctx: Ctx) => Finding[] | null> =
   "CA-16": checkCA16,
   "CA-17": checkCA17,
   "CA-18": checkCA18, // returns null (n/a) when not adopted
+  "CA-21": checkCA21,
 };
 
 export const SEVERITY: Record<string, string> = {
@@ -1633,6 +1703,7 @@ export const SEVERITY: Record<string, string> = {
   "CA-17": "S3",
   "CA-18": "S4",
   "CA-19": "S4",
+  "CA-21": "S1",
   "RP-1": "S1",
   "RP-3": "S1",
   "RP-4": "S1",
@@ -1757,7 +1828,7 @@ export function smellScan(ctx: Ctx): Finding[] {
     const sf = ctx.sourceFile(file);
     const lines = sf.text.split("\n");
     const visit = (node: TSNode): void => {
-      if ((ts.isWhileStatement(node) || ts.isForStatement(node)) && isUnboundedLoop(ts, node)) {
+      if ((ts.isWhileStatement(node) || ts.isForStatement(node)) && isUnboundedLoop(ts, node, sf)) {
         const line = ctx.lineOf(node, sf);
         findings.push(
           makeFinding(

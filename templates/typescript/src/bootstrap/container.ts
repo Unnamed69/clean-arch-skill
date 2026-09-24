@@ -6,7 +6,7 @@
  * in `providers/` is openable AND closable" is a type fact, not a convention.
  */
 import type { Handler } from "../interfaces/http/handlers/handler";
-import type { CreateGreeting } from "../use-cases/create-greeting";
+import type { CreateGreeting } from "../use-cases/greetings/create-greeting";
 
 export interface Lifecycle {
   open(): Promise<void>;

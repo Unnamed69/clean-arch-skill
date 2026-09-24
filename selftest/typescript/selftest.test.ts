@@ -66,6 +66,9 @@ const MECHANICAL_FIXTURES: Record<string, string> = {
   ca03_utils_bottom: "CA-03",
   ca05_no_constructor: "CA-05",
   ca06_free_function: "CA-06",
+  // A violation two levels deep under a feature folder (use-cases/greetings/) proves ring
+  // classification reads only the FIRST path segment under srcRoot, not a root-only glob.
+  ca06_nested_use_case_folder: "CA-06",
   ca09_service_locator: "CA-09",
   ca10_import_guard: "CA-10",
   ca11_tuple_port: "CA-11",
@@ -75,6 +78,9 @@ const MECHANICAL_FIXTURES: Record<string, string> = {
   ca15_wiring_await: "CA-15",
   ca16_handler_imports_port: "CA-16",
   ca17_while_true: "CA-17",
+  // D correction: a break on a stop flag no longer exempts a loop whose body waits.
+  ca17_break_on_stop_flag: "CA-17",
+  ca21_adapter_imports_policy: "CA-21",
 };
 
 describe("one fixture per mechanical rule yields exactly its rule id", () => {

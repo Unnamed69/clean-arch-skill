@@ -74,6 +74,8 @@ MECHANICAL_FIXTURES = {
     "ca15_wiring_await": "CA-15",
     "ca16_handler_imports_port": "CA-16",
     "ca17_while_true": "CA-17",
+    "ca17_daemon_break_on_stop_flag": "CA-17",
+    "ca21_adapter_imports_policy": "CA-21",
 }
 
 
@@ -87,6 +89,34 @@ def test_fixture_yields_exactly_its_rule(fixture_name: str, expected_rule: str) 
 
 def test_clean_fixture_yields_nothing() -> None:
     assert run_all(FIXTURES / "clean_ok") == []
+
+
+def test_ca21_violation_names_file_and_line() -> None:
+    """Mutation-verify shape (rules.md Tripwire hygiene): the CA-21 fixture must fail naming the
+    exact offending `file:line`, not just the rule id."""
+    found = run_all(FIXTURES / "ca21_adapter_imports_policy")
+    assert len(found) == 1
+    finding = found[0]
+    assert finding.rule_id == "CA-21"
+    assert finding.path.endswith("app/infrastructure/repositories/bad_repository.py")
+    assert finding.line == 4  # the `from app.use_cases.policy import GreetingPolicy` line
+
+
+def test_ring_discovery_scans_nested_feature_folders(tmp_path: Path) -> None:
+    """Packet item 4: feature subfolders (`use_cases/<feature>/`) must be recognised as the
+    use_cases ring through the existing directory glob — proven by seeding a violation two levels
+    deep under a feature folder and asserting it is still caught, not silently skipped."""
+    import shutil
+
+    root = tmp_path / "repo"
+    shutil.copytree(FIXTURES / "clean_ok", root)
+    nested = root / "app" / "use_cases" / "greetings" / "sub"
+    nested.mkdir(parents=True, exist_ok=True)
+    (nested / "bad.py").write_text(
+        "def free_helper(x: int) -> int:  # nested CA-06 violation\n    return x\n"
+    )
+    found = run_all(root)
+    assert rule_ids(found) == {"CA-06"}
 
 
 def test_the_template_itself_yields_nothing() -> None:

@@ -1,5 +1,5 @@
 // Package testsupport holds fakes for the ports, used by unit tests only (CA-19: this package is
-// built and executed by the unit suite itself, via the tests in internal/usecases and
+// built and executed by the unit suite itself, via the tests in internal/usecases/greetings and
 // internal/bootstrap, so a constructor-arity drift here fails fast instead of only under an
 // integration marker).
 package testsupport

@@ -11,7 +11,6 @@ composition root itself).
 from __future__ import annotations
 
 from app.bootstrap.container import Container, Lifecycle
-from app.domain.rules.greeting_policy import GreetingPolicy
 from app.infrastructure.providers.notifier.http_notifier_provider import HttpNotifierProvider
 from app.infrastructure.providers.store.in_memory_store_provider import InMemoryStoreProvider
 from app.infrastructure.repositories.notifier.http_notifier_repository import (
@@ -21,7 +20,8 @@ from app.infrastructure.repositories.store.greeting_repository import GreetingRe
 from app.infrastructure.settings import Settings
 from app.interfaces.http.handlers.greeting_handler import GreetingHandler
 from app.interfaces.http.handlers.handler import Handler
-from app.use_cases.create_greeting import CreateGreeting
+from app.use_cases.greetings.create_greeting import CreateGreeting
+from app.use_cases.greetings.greeting_policy import GreetingPolicy
 from app.use_cases.ports.notifier import NoNotifier, Notifier
 
 

@@ -4,8 +4,11 @@ import "path/filepath"
 
 // MechanicalChecks is every rule this tool checks mechanically. CA-19 is deliberately absent:
 // `go vet ./...` + `go build ./...` (with internal/testsupport built as part of the normal test
-// build) already covers it — see lang/go.md §CA-19 in Go form. CA-18 stays in the map but returns
-// nil (n/a, never FAIL) unless Config.QueriesDir is set, same convention as the Python/TS kits.
+// build) already covers it — see lang/go.md §CA-19 in Go form. CA-20 is also absent: rules.md
+// itself calls it review-only ("no cheap mechanical proof of enterprise vs application"; audit by
+// listing domain/ classes with their consumers) — see lang/go.md §Checks. CA-18 stays in the map
+// but returns nil (n/a, never FAIL) unless Config.QueriesDir is set, same convention as the
+// Python/TS kits.
 var MechanicalChecks = map[string]func(*Ctx) []Finding{
 	"CA-01": CheckCA01,
 	"CA-02": CheckCA02,
@@ -25,6 +28,7 @@ var MechanicalChecks = map[string]func(*Ctx) []Finding{
 	"CA-16": CheckCA16,
 	"CA-17": CheckCA17,
 	"CA-18": CheckCA18,
+	"CA-21": CheckCA21,
 }
 
 // RunMechanicalChecks runs every check in MechanicalChecks and returns rule id -> findings (nil

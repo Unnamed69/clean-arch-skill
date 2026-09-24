@@ -1,6 +1,7 @@
 """A tiny vibe-coded module: no ring directories at all, several smells at once."""
 
 import os
+import time
 
 
 class Database:
@@ -13,7 +14,7 @@ class Thing:
 
     def run(self):
         while True:  # unbounded scheduling loop outside any driver (CA-17 shape)
-            pass
+            time.sleep(1)
 
     def status(self):
         return getattr(self, "mode", "unknown")  # literal-name reflective read (CA-12 shape)

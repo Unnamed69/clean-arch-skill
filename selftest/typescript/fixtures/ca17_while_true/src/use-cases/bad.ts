@@ -1,7 +1,9 @@
 export class BadDriver {
-  run(): void {
+  async run(): Promise<void> {
     while (true) {
-      // no break: unbounded scheduling loop that belongs in infrastructure/, not use-cases/
+      // no break, and the body waits — an unbounded scheduling loop that belongs in
+      // infrastructure/, not use-cases/
+      await Promise.resolve();
     }
   }
 }

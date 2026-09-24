@@ -14,6 +14,11 @@ func CheckCA17(c *Ctx) []Finding {
 
 // scanInfiniteLoopsAndTickers is CA-17's core AST shape, factored out so the unlayered smell
 // scan (smellscan.go) can run it UNSCOPED.
+//
+// An infinite-form loop (`for {}`) is flagged only when its body WAITS ON THE CLOCK OR THE WORLD
+// — a daemon shape, not a synchronous scan/parse loop. `break`/`return` no longer exempts it: a
+// daemon that breaks on a stop flag is still a daemon (rules.md CA-17 Tripwire). A synchronous
+// `for {}` with no wait (a greedy match/scan loop, break or not) stays legal and is NOT flagged.
 func scanInfiniteLoopsAndTickers(c *Ctx, files []*FileInfo) []Finding {
 	var findings []Finding
 	for _, f := range files {
@@ -23,13 +28,13 @@ func scanInfiniteLoopsAndTickers(c *Ctx, files []*FileInfo) []Finding {
 				if node.Cond != nil || node.Init != nil || node.Post != nil {
 					return true
 				}
-				if bodyHasBreakOrReturn(node.Body) {
+				if !loopBodyWaits(node.Body) {
 					return true
 				}
 				pos := c.FSet.Position(node.Pos())
 				findings = append(findings, Finding{
 					RuleID: "CA-17", Name: "drivers-outside-use-cases", Path: f.Rel, Line: pos.Line,
-					What:   "for {} with no break/return of its own",
+					What:   "for {} that waits on the clock or the world (a daemon loop, break-on-stop-flag included)",
 					Fix:    "put the loop behind a driver in infrastructure/ that calls the interactor inward",
 					Symbol: f.Rel,
 				})
@@ -53,20 +58,40 @@ func scanInfiniteLoopsAndTickers(c *Ctx, files []*FileInfo) []Finding {
 	return findings
 }
 
-func bodyHasBreakOrReturn(body *ast.BlockStmt) bool {
-	found := false
+// loopBodyWaits reports whether body WAITS ON THE CLOCK OR THE WORLD: time.Sleep/time.After/
+// time.Tick, a receive from a `.C` ticker/timer channel, `<-ctx.Done()`, or any select statement.
+// It scans the body's own statements only — it does NOT descend into a nested function literal
+// (closure) body, so a daemon that merely constructs a callback which itself waits is not
+// miscredited to the outer loop.
+func loopBodyWaits(body *ast.BlockStmt) bool {
+	waits := false
 	ast.Inspect(body, func(n ast.Node) bool {
-		switch s := n.(type) {
-		case *ast.ReturnStmt:
-			found = true
-		case *ast.BranchStmt:
-			if s.Tok == token.BREAK {
-				found = true
+		if waits {
+			return false
+		}
+		switch node := n.(type) {
+		case *ast.FuncLit:
+			return false // don't descend into a nested closure's own body
+		case *ast.SelectStmt:
+			waits = true
+			return false
+		case *ast.UnaryExpr:
+			if node.Op == token.ARROW { // any channel receive blocks: a ticker's .C, ctx.Done(), a work queue
+				waits = true
+				return false
+			}
+		case *ast.CallExpr:
+			if sel, ok := node.Fun.(*ast.SelectorExpr); ok {
+				if x, ok := sel.X.(*ast.Ident); ok && x.Name == "time" &&
+					(sel.Sel.Name == "Sleep" || sel.Sel.Name == "After" || sel.Sel.Name == "Tick") {
+					waits = true
+					return false
+				}
 			}
 		}
 		return true
 	})
-	return found
+	return waits
 }
 
 var sqlKeywordRe *regexp.Regexp

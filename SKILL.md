@@ -6,7 +6,7 @@ description: Clean Architecture with constructor DI and mechanical tripwires for
 # clean-arch
 
 Three modes: `init`, `refactor`, `audit`. Rules are defined once in `references/rules.md`
-(ids `CA-01`…`CA-19`); every step below cites them by id.
+(ids `CA-01`…`CA-21`); every step below cites them by id.
 
 ## Step 0 — every mode
 

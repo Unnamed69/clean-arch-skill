@@ -46,9 +46,11 @@ Ports live in `<src>/use_cases/ports/`. Null Objects live beside their port.
 | CA-14 probe-through-ports | composition root: lifecycle only, questions via ports |
 | CA-15 composition-root-wires | wire() opens nothing; Container.start() opens; aclose() reverses |
 | CA-16 handlers-take-interactors | handlers never import ports |
-| CA-17 drivers-outside-use-cases | timers/loops live in infrastructure, call inward |
+| CA-17 drivers-outside-use-cases | loops that wait on the clock live in infrastructure, call inward; a `break` does not exempt |
 | <CA-18 queries-outside-code> | <SQL only in `<queries dir>`, compiled by `<generator>`> |
 | <CA-19 support-helpers-typechecked> | <`<support dir>` type-checked in the unit suite> |
+| CA-20 domain-holds-enterprise-knowledge | domain = entities, value objects, id spellings; pipeline policy lives in `use_cases/<feature>/` |
+| CA-21 adapters-take-data-not-policy | providers/repositories import only use-case ports/dto/errors/config; the interactor passes WHAT, the adapter decides HOW |
 
 Full text, incidents and exemptions: the `clean-arch` skill, `references/rules.md`.
 

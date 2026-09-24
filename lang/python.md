@@ -12,8 +12,8 @@ just needs the two `Config` fields set once.
 | Ring | Directory | Notes |
 |---|---|---|
 | utils | `app/utils/` | stdlib only, one category per file |
-| domain | `app/domain/entities/`, `app/domain/rules/` | pure |
-| use_cases | `app/use_cases/`, `app/use_cases/ports/`, `app/use_cases/dto/` | ports own the records crossing them |
+| domain | `app/domain/entities/`, `app/domain/identity/` | what stays true without this service (CA-20); no `rules/` grab-bag |
+| use_cases | `app/use_cases/<feature>/`, `app/use_cases/ports/`, `app/use_cases/dto/` | a feature folder holds its interactors + the pure policies they compose; cross-cutting interactors at the root; ports own the records crossing them |
 | interfaces | `app/interfaces/http/handlers/` (or `cli/`, `grpc/`…) | sibling of infrastructure |
 | infrastructure | `app/infrastructure/providers/`, `app/infrastructure/repositories/` | sibling of interfaces |
 | bootstrap | `app/bootstrap/` | `wire()` + `Container` + `Server` |
@@ -74,6 +74,8 @@ project owns its copy after `init`).
 | CA-17 drivers-outside-use-cases | `check_ca_17` | `pytest tests/architecture -k CA-17` |
 | CA-18 queries-outside-code (recommended) | `check_ca_18` — returns `None` (n/a, never FAIL) unless `Config.queries_dir` is set | `pytest tests/architecture -k CA-18` |
 | CA-19 support-helpers-typechecked (recommended) | `test_ca_19_test_support_helpers_match_the_signatures_they_call` in `test_architecture.py` directly (needs mypy — NOT in `arch_checks.py`, which stays stdlib-only) | `mypy tests/support/` |
+| CA-20 domain-holds-enterprise-knowledge | review — list domain classes with their consumers; a class consumed by one feature only is a finding (no check function, no cheap mechanical proof) | n/a — inspect `app/domain/` by reading |
+| CA-21 adapters-take-data-not-policy | `check_ca_21` — providers/repositories may import `use_cases` only through `ports`/`dto`/`errors`/`config` | `pytest tests/architecture -k CA-21` |
 
 Everything else in `rules.md` for each rule (the "why", the smell, the full fix) is prose; the
 table above is the mechanical half only.
@@ -102,7 +104,7 @@ Apply this mutation, run `uv run pytest tests/architecture -k CA-06`, see it fai
 `file:line`, then revert:
 
 ```python
-# app/use_cases/create_greeting.py — add a free function outside utils/
+# app/use_cases/greetings/create_greeting.py — add a free function outside utils/
 def _debug_dump(x: str) -> None:
     print(x)
 ```

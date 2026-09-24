@@ -10,12 +10,19 @@ Root is `src/` (ESM, `"type": "module"`). Filenames are kebab-case.
 | Ring | Directory | Notes |
 |---|---|---|
 | utils | `src/utils/` | no project imports, one category per file |
-| domain | `src/domain/entities/`, `src/domain/rules/` | pure |
-| use-cases | `src/use-cases/`, `src/use-cases/ports/`, `src/use-cases/dto/` | ports own the records crossing them |
+| domain | `src/domain/entities/`, `src/domain/identity/` | what stays true without this service (CA-20); no `rules/` grab-bag |
+| use-cases | `src/use-cases/<feature>/`, `src/use-cases/ports/`, `src/use-cases/dto/` | a feature folder holds its interactors + the pure policies they compose; cross-cutting interactors at the root; ports own the records crossing them |
 | interfaces | `src/interfaces/http/handlers/` (or `cli/`, `grpc/`…) | sibling of infrastructure |
 | infrastructure | `src/infrastructure/providers/`, `src/infrastructure/repositories/` | sibling of interfaces |
 | bootstrap | `src/bootstrap/` | `wire()` + `Container` + `Server` |
 | main | `src/main.ts` | entry point; the one free-function exemption besides `utils/` |
+
+Ring classification (`Ctx.ringOfPath`) reads only the FIRST path segment under `srcRoot` and
+matches it against `Config.archRings[ring].path`'s own first segment — a feature folder nested
+arbitrarily deep under `use-cases/` (`use-cases/greetings/create-greeting.ts`,
+`use-cases/greetings/greeting-policy.ts`) is already `"use-cases"` by this rule, with no glob to
+widen. `selftest/typescript/fixtures/ca06_nested_use_case_folder` proves a violation two levels
+deep under a ring directory is still scanned (§Checks CA-06).
 
 ## Idiom mapping
 
@@ -88,6 +95,8 @@ list. Criteria for what belongs on this list: `references/enforcement-and-hooks.
 | CA-17 drivers-outside-use-cases | `checkCA17` (TS form below) | `npx vitest run tests/architecture -t CA-17` |
 | CA-18 queries-outside-code (recommended) | `checkCA18` — returns `null` (n/a, never FAIL) unless `Config.queriesDir` is set | `npx vitest run tests/architecture -t CA-18` |
 | CA-19 support-helpers-typechecked (recommended) | not a separate check — `tsconfig.json` includes `tests/`, so `npm run typecheck` (`tsc --noEmit`) already fails on a support helper's signature drift. The compiler covers it, per `rules.md`'s own note for Go/TS. | `npm run typecheck` |
+| CA-20 domain-holds-enterprise-knowledge | review — list domain classes with their consumers (no check function) | — |
+| CA-21 adapters-take-data-not-policy | `checkCA21` (TS form below) | `npx vitest run tests/architecture -t CA-21` |
 
 Everything else in `rules.md` for each rule (the "why", the smell, the full fix) is prose; the
 table above is the mechanical half only.
@@ -220,10 +229,25 @@ elsewhere in the composition-root class is just as much a smell). Detected via
 
 ## CA-17 in TypeScript form
 
-`setInterval(...)`, or a `while (true)` / `for (;;)` with no `break` reachable at its OWN nesting
-level, under `use-cases/`. The own-break finder stops descending at a nested loop or function
-boundary (a `break` belonging to an inner loop is never credited to the outer one) — the direct
-TS port of the Python kit's `_OwnBreakFinder` precision fix.
+`setInterval(...)`, or a `while (true)` / `for (;;)` under `use-cases/` whose body WAITS: any
+`await`, or a call to `setTimeout`/a callee named `sleep`/`delay`. `bodyWaits` does not descend
+into a nested function/lambda/closure body (a wait inside a callback the loop merely passes along
+is not the loop itself waiting) but DOES descend into a nested loop (it shares the outer loop's own
+synchronous control flow). A `break`/`return` inside no longer exempts a waiting loop — a daemon
+that breaks on a stop flag is still a daemon. A synchronous infinite-form loop with no wait (a
+greedy match/scan loop, `break` or not) stays legal: it is a parse loop, not a driver. D: the first
+version exempted any loop with its own `break` (`_OwnBreakFinder`'s TS twin), which let exactly the
+break-on-stop-flag daemon shape through that this correction exists for.
+
+## CA-21 in TypeScript form
+
+Scans `infrastructure/providers/` and `infrastructure/repositories/` (`Config.providersDir` /
+`repositoriesDir`) for a non-type-only import edge whose target resolves inside the `use-cases`
+ring. Legal only when the first path segment past `use-cases/` is `ports`, `dto`, `errors`, or
+`config` (`CA21_ALLOWED_USE_CASES_MODULES`) — an interactor or a feature-folder policy module
+(`use-cases/<feature>/...`) fails. Drivers are exempt by construction: they live in
+`infrastructure/` outside both `providersDir` and `repositoriesDir`, so this check never scans
+them.
 
 ## Unlayered / smell-scan mode — and a precision fix from auditing real code
 
@@ -245,7 +269,7 @@ Apply this mutation, run `npm run arch` (or `npx vitest run tests/architecture -
 fail naming `file:line`, then revert:
 
 ```ts
-// src/use-cases/create-greeting.ts — add a free function outside utils/
+// src/use-cases/greetings/create-greeting.ts — add a free function outside utils/
 function debugDump(x: string): void {
   console.log(x);
 }

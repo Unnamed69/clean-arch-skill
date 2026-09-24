@@ -7,7 +7,9 @@ language) lives in `lang/<lang>.md`; the concrete check for each Tripwire lives 
 Provenance: `R1…R10` are the rules of the chat-v2 refactor (plan `260920-1535-class-based-di-refactor`
 §0 + commit `457b3ecd`); `P1` is its predecessor plan (`260918-1103-clean-architecture-refactor`,
 the vibe-coded smell list); `L` is a `docs/lessons-learned.md` entry. R5–R10 were each found by a
-review AFTER the refactor was declared done — this rulebook exists so they land on day one.
+review AFTER the refactor was declared done — this rulebook exists so they land on day one. `D`
+marks the chat-v2 `domain/rules` dissolution (commit `5b52b9a1`): CA-20, CA-21, the CA-17 tripwire
+correction and the move-aware hygiene bullets come from it.
 
 ## Layer map (rings)
 
@@ -16,10 +18,12 @@ Inner → outer. An arrow means "may import". Nothing imports outward.
 ```
 utils            ring 0  stdlib only; generic pure helpers, one category per file
   ↑
-domain           ring 1  entities + rules (pure). stdlib + utils (+ one validation lib if decided)
-  ↑
-use_cases        ring 2  interactors; ports/ (interfaces + the records crossing them);
-  ↑                      dto/ (what handlers get back); config (immutable value records); errors
+domain           ring 1  entities, value objects, id spellings — what stays true without this
+  ↑                      service (CA-20). stdlib + utils (+ one validation lib if decided)
+use_cases        ring 2  <feature>/ (interactors + the pure pipeline policies they compose);
+  ↑                      ports/ (interfaces + the records crossing them); dto/ (what handlers get
+  │                      back); config (immutable value records); errors; cross-cutting
+  │                      interactors (health) at the root
   ├──────────────┐
 interfaces       infrastructure            ring 3, SIBLINGS: neither imports the other
  (handlers,       ├ providers/     open a service, own lifecycle, sole readers of settings + SDKs
@@ -39,9 +43,9 @@ Directory names are the contract: every check discovers code by ring directory
 
 | Class | Meaning | Rules |
 |---|---|---|
-| S1 structural | wrong dependency direction or hidden wiring; spreads with every copy | CA-01 CA-02 CA-07 CA-09 CA-15 CA-16 |
+| S1 structural | wrong dependency direction or hidden wiring; spreads with every copy | CA-01 CA-02 CA-07 CA-09 CA-15 CA-16 CA-21 |
 | S2 silent-corruption | turns a mis-wire into a wrong value instead of a crash | CA-10 CA-11 CA-12 CA-13 CA-14 |
-| S3 shape | makes code untestable or unreviewable, no wrong value yet | CA-03 CA-04 CA-05 CA-06 CA-08 CA-17 |
+| S3 shape | makes code untestable or unreviewable, no wrong value yet | CA-03 CA-04 CA-05 CA-06 CA-08 CA-17 CA-20 |
 | S4 recommended | adopt when the project has the trigger (SQL, test-support helpers) | CA-18 CA-19 |
 
 ## Provenance table
@@ -67,6 +71,8 @@ Directory names are the contract: every check discovers code by ring directory
 | CA-17 | drivers-outside-use-cases | **R10** | AST |
 | CA-18 | queries-outside-code (recommended) | plan-2 §4.3 | grep/AST |
 | CA-19 | support-helpers-typechecked (recommended) | L (P3 drift) | type-check |
+| CA-20 | domain-holds-enterprise-knowledge | **D** | review (CA-02 catches its loudest symptom) |
+| CA-21 | adapters-take-data-not-policy | **D** | import-contract |
 
 ---
 
@@ -82,7 +88,7 @@ Directory names are the contract: every check discovers code by ring directory
 ## CA-02 framework-free-core
 
 - **Rule:** `domain` and `use_cases` import only stdlib, `utils`, in-project inner rings, the everywhere-allowed libraries (`references/enforcement-and-hooks.md` §Everywhere-allowed libraries; Python default `pydantic`), and an explicit short per-ring allow-list.
-- **Why:** P1 decision 1: web framework, DB drivers, HTTP clients, YAML, ML libs and settings loaders never enter the core; that is what makes interactors testable with fakes.
+- **Why:** P1 decision 1: web framework, DB drivers, HTTP clients, YAML, ML libs and settings loaders never enter the core; that is what makes interactors testable with fakes. D: chat-v2 guarded the core with a DENY-list, so `lingua` (an NLP model) entered `domain/rules/language_detector.py` with every gate green — a deny-list only knows the libraries someone already thought of.
 - **Smell:** a web-framework exception raised from a use case; a driver type in a port signature.
 - **Fix:** translate at the adapter: the repository catches driver errors and raises a port error from `use_cases/errors`; the handler maps port errors to transport codes.
 - **Tripwire:** import-contract, expressed as an ALLOW-list (stdlib + project + listed libs), not a growing deny-list. New lib = a registration point.
@@ -92,7 +98,7 @@ Directory names are the contract: every check discovers code by ring directory
 
 - **Rule:** `utils` is ring 0: stdlib plus the everywhere-allowed libraries only, imports no project ring, one category per file (`text`, `collections`, `timing`, `redaction`…).
 - **Why:** chat-v2 had four private copies of the same dedupe helper and two `_ms` timers; moving them to ring 0 let every ring share one copy without creating an upward edge.
-- **Smell:** duplicated private helpers across rings; a `utils` file importing a domain type; a `helpers.py` grab-bag.
+- **Smell:** duplicated private helpers across rings; a `utils` file importing a domain type; a `helpers.py` grab-bag; a stateless text/number helper living as a method on a service class that other classes take as a collaborator only to call that helper (chat-v2 `LanguageDetector.normalize`/`tokenize`: four classes injected an NLP detector just to fold strings, and an entity took it as a parameter behind a type-only import to dodge a cycle).
 - **Fix:** move the pure generic helper to `utils/<category>`; anything that needs a domain type is a method on that type instead.
 - **Tripwire:** import-contract — `utils` forbidden from importing every project ring and every third-party lib.
 - **Scope:** `utils/`.
@@ -102,7 +108,7 @@ Directory names are the contract: every check discovers code by ring directory
 - **Rule:** a use case reaches the outside world only through a port interface declared in `use_cases/ports/`; the port module owns every record that crosses it; use cases return DTOs (not domain entities) to handlers.
 - **Why:** P1: orchestrators took `pool, embedder, settings, os_client` as untyped positionals; the only interface was `Embedder`; tests faked the DB driver by pattern-matching SQL fragments. Later a domain entity leaked into a wire DTO and had to be mirrored as `IndexRunDto`.
 - **Smell:** untyped collaborator params; fakes that parse SQL; an entity returned straight to the transport.
-- **Fix:** derive each port's methods from today's call sites (not from the backend's API); put the records beside the port; map entity→DTO in the interactor. A concept two ports share, and a domain rule also consumes, is a domain entity (chat-v2 `ScoredHit`).
+- **Fix:** derive each port's methods from today's call sites (not from the backend's API); put the records beside the port; map entity→DTO in the interactor. A concept two ports share, and a domain rule also consumes, is a domain entity (chat-v2 `ScoredHit`). The code that PARSES a shape lives with whoever DEFINES it: if the interactor passes the response schema to a generic `complete_json(schema=…)` port, the reader of that schema stays beside the schema in the use-case ring — moving it into the adapter splits one contract across two rings and makes a generic adapter know one feature's shape.
 - **Tripwire:** import-contract covers "use cases never import infrastructure" (via CA-01); port-as-parameter-type and DTO mapping are review-only (no cheap mechanical proof).
 - **Scope:** `use_cases/`.
 
@@ -220,7 +226,7 @@ Directory names are the contract: every check discovers code by ring directory
 - **Why:** R10. `IndexScheduler._loop` (`while True` + sleep) lived in `use_cases/`; the file was already named `index_sweep_coordinator` while the class was `IndexScheduler` — the mismatch was the finding. Fix was a SPLIT (timer out, guard/policy in), not a move: a wholesale move breaks CA-01 because a handler calls the policy half.
 - **Smell:** unbounded loop, `sleep(interval)`, ticker, cron parsing, or task cancellation in `use_cases/`; a class whose name says "scheduler" while its file says "coordinator".
 - **Fix:** `PeriodicXDriver` in infrastructure owns start/stop/loop/interval and calls `tick()`; interval config moves to the driver; the interactor keeps the one-at-a-time guard and results.
-- **Tripwire:** AST — infinite-loop form (`while True`, `for {}`, `setInterval`) under `use_cases/`. Bounded retry backoff inside one operation stays legal.
+- **Tripwire:** AST — an infinite-loop form (`while True`, `for {}`, `while (true)`/`for (;;)`) under `use_cases/` whose body WAITS ON THE CLOCK OR THE WORLD (awaits, sleeps, reads a ticker/timer, blocks on a channel/select), plus `setInterval` anywhere there. A `break` or `return` does NOT exempt a loop: a daemon that breaks on a stop flag is still a daemon. A synchronous infinite-form loop with no wait (a greedy match/scan loop) is a parse loop and stays legal, as does bounded retry backoff (`for attempt in range(n)` + sleep) inside one operation. D: the first version exempted any loop with its own `break`, which a packet agent then generalised; it let exactly the shape this rule exists for through.
 - **Scope:** `use_cases/`.
 
 ## CA-18 queries-outside-code (recommended)
@@ -241,6 +247,24 @@ Directory names are the contract: every check discovers code by ring directory
 - **Tripwire:** type-check (Go/TS: the compiler already covers this when support code is in the build; see lang file).
 - **Scope:** test support code.
 
+## CA-20 domain-holds-enterprise-knowledge
+
+- **Rule:** `domain` holds what would stay true if this service did not exist: entities, value objects, id spellings, invariants of the business vocabulary, and the shared vocabularies every ring speaks (lane names, status enums). Pipeline policy — ranking, fusion weights, query expansion, document rendering, prompt building, validation of an LLM's output, anything tuned for this product's behaviour — is application logic and lives in `use_cases/<feature>/`, next to the interactor that composes it. DTOs are not domain either: they are the use-case boundary (`use_cases/dto/`).
+- **Why:** D. chat-v2's layer map said "domain = entities + rules (pure)", so every pure class went into `domain/rules/`: 13 classes, of which 11 were one feature's pipeline (RRF with weights 2.5/2/2/1 and k=60, result diversification, search-text rendering, a 983-line corpus builder). "Pure" was the wrong test. The misplacement hid three further defects: an NLP library in the core (CA-02), infrastructure importing a policy class for its constants (CA-21), and a shared vocabulary (lane names) owned by an algorithm class that infrastructure reached into.
+- **Smell:** a domain class whose only consumer is one interactor or one feature; tuned constants (weights, thresholds, caps, `k`); a class that renders, parses or prompts; a third-party import in domain; infrastructure or DTOs referencing constants that sit on an algorithm class (`RrfFuser.NAME_LANE`).
+- **Fix:** ask of each domain class "would this still be true if the service were rewritten tomorrow?" If no, move it to `use_cases/<feature>/` beside its interactor (pure move, tests follow). A shared vocabulary moves to a domain entity module (`entities/lane.py`: a `Literal`/enum + an order tuple) and the algorithm imports it. Stateless helpers go to `utils/` (CA-03). A third-party capability goes behind a port with an infrastructure adapter (CA-01/CA-02). Do NOT answer the misplacement by making domain DTO-only: an anemic domain is its own smell — entities keep the behaviour that enforces their own invariants.
+- **Tripwire:** review — no cheap mechanical proof of "enterprise vs application". CA-02's allow-list catches the loudest symptom (a library in domain) and CA-21 catches the adapter coupling. Audit: list every class under `domain/` with its consumers; a class consumed by one feature only is a finding to review.
+- **Scope:** `domain/`.
+
+## CA-21 adapters-take-data-not-policy
+
+- **Rule:** providers and repositories import from `use_cases` only the contract: `ports/`, `dto/`, `errors`, `config`. They never import an interactor or a policy module. The interactor computes WHAT to ask (terms, filters, limits, ids) and passes it as data through the port; the adapter decides only HOW to ask its backend. Drivers (CA-17) are the one exception: they exist to call an interactor inward.
+- **Why:** D. chat-v2's OpenSearch lane-query builder was constructed with `QueryTermExtractor` (retrieval policy) and called it itself, and imported `RrfFuser` for lane-name constants. The layers contract allowed both (infrastructure sits above use cases), so "which terms does retrieval search for" was decided inside an adapter, invisible to the use case and its tests. Fix: a named `LaneTerms` record in the port module; `RetrieveObjects` computes it; the builder's constructor lost the collaborator.
+- **Smell:** an adapter constructor taking a use-case class; an adapter import of `use_cases/<feature>/…`; an adapter reading constants off a policy class.
+- **Fix:** add a named record for the computed inputs beside the port (CA-11), compute it in the interactor, pass it through the port method; move shared constants to a domain vocabulary module (CA-20).
+- **Tripwire:** import-contract — `infrastructure/providers` and `infrastructure/repositories` may import `use_cases` only through `ports`, `dto`, `errors`, `config` (direct imports; the check scans the directory).
+- **Scope:** `infrastructure/providers/`, `infrastructure/repositories/`. Drivers exempt.
+
 ---
 
 ## Tripwire hygiene (applies to every check above)
@@ -251,3 +275,5 @@ Directory names are the contract: every check discovers code by ring directory
 - Mutation-verify once: re-introduce the original offender, see it fail naming `file:line`, revert.
 - Failure message states the rule id, the offender `file:line`, and the fix in one line.
 - Allow-lists default to empty; each entry carries a reason + owner; an entry that no longer matches anything fails ("delete this exception").
+- **Moves change what a directory-scoped tripwire sees — in both directions.** Code moved INTO a scanned ring can trip a check that never saw it (chat-v2: a synchronous parse loop moved into `use_cases/` tripped CA-17). Code moved OUT of a scanned ring silently leaves the check (chat-v2: the corpus builder, the main composer of object ids, left `domain/` and the id-grammar check would have scanned nothing it cared about). For every move, list the directory-scoped checks on both sides; widen a scope when its main target leaves it.
+- **A tripwire that fires on a move is a finding, not an obstacle.** Never narrow a check to exempt the moved code. If the check is wrong, sharpen it toward the real shape and prove on a probe file that it still fails on the original offender AND on the closest evasion (CA-17: a daemon with a `break`). A delegated agent must stop and report instead of editing the check.
