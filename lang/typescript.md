@@ -37,9 +37,9 @@ deep under a ring directory is still scanned (§Checks CA-06).
 | Composition root | `class ContainerBuilder { wire(): Container }` (a plain, non-`async` method, no I/O) + `class Container { start(): Promise<void>; close(): Promise<void>; }` (async, owns the lifecycle) |
 | Entry point | `src/main.ts`, one `export function main(): void`, called with a bare `main();` at module scope (no `if (require.main === module)` — that guard is CommonJS; ESM has no equivalent worth adding for a template) |
 
-## Registration points (RP-1…RP-6) — where they live in this repo
+## Registration points (RP-1…RP-7) — where they live in this repo
 
-All six live in ONE place: the object returned by `defaultConfig()` at the top of
+RP-1…RP-6 live in ONE place: the object returned by `defaultConfig()` at the top of
 `tests/architecture/arch-checks.ts`.
 
 | Id | Config field(s) |
@@ -50,6 +50,10 @@ All six live in ONE place: the object returned by `defaultConfig()` at the top o
 | RP-4 | `baselineFile` |
 | RP-5 | `wiringModule` |
 | RP-6 | `generatedDirs` |
+| RP-7 | `PROJECT_PLACEMENTS` via `projectConfig()` (CA-23; kit default `placements: []` = not adopted) |
+
+CA-23's `bannedTypeSuffixes` lives in the same block; `placements` defaults to `[]` there and the
+project's rows live next to it in `PROJECT_PLACEMENTS` (see §CA-23 in TypeScript form).
 
 A project whose layout differs from the template does not edit `arch-checks.ts` — it passes
 `--config path/to/overrides.json` with the same key names, or copies `arch-checks.ts` in and
@@ -98,6 +102,7 @@ list. Criteria for what belongs on this list: `references/enforcement-and-hooks.
 | CA-20 domain-holds-enterprise-knowledge | review — list domain classes with their consumers (no check function) | — |
 | CA-21 adapters-take-data-not-policy | `checkCA21` (TS form below) | `npx vitest run tests/architecture -t CA-21` |
 | CA-22 infrastructure-holds-only-adapters | `checkCA22` (TS form below) | `npx vitest run tests/architecture -t CA-22` |
+| CA-23 placement-manifest | `checkCA23` (TS form below) — returns `null` (n/a, never FAIL) when `Config.placements` is empty | `npx vitest run tests/architecture -t CA-23` |
 
 Everything else in `rules.md` for each rule (the "why", the smell, the full fix) is prose; the
 table above is the mechanical half only.
@@ -265,6 +270,31 @@ like "provider imports repository". Fix by what the module does: lifecycle/SDK �
 implements a port over a provider → `repositories/`; triggers a use case → `interfaces/<trigger>/`.
 A provider that needs something a repository offers declares its own narrow interface, which the
 repository satisfies structurally, instead of importing the repository.
+
+## CA-23 in TypeScript form
+
+Config: `placements: {glob, role, classNames}[]` and `bannedTypeSuffixes` (default
+`["Driver", "Scheduler"]`), both in `Config` (or `--config` JSON, same keys). `glob` is
+repo-root-relative POSIX; `*`/`?` never cross `/`, `**` spans any depth (`globToRegExp`, no deps).
+`classNames` is a regex source, fullmatched (`^(?:…)$`); `null` = names unchecked. Over every file
+`ctx.files()` yields (generated dirs and `.d.ts` already excluded), first matching row wins:
+
+- (a) no row matches the file → FAIL. Fix: find the row in the placement table; if none fits,
+  STOP and ask. Never add a broad pattern (`src/**/*.ts`) — first-match-wins means one broad row
+  silently disables every row below it.
+- (b) an exported top-level `class`/`interface`/`type`/`enum` (an `export` modifier, or a local
+  `export { X }`) whose name does not fullmatch the row's `classNames` → rename or move.
+- (c) any top-level type — exported or not — whose name ends in a banned suffix → a loop that
+  fires a use case is a `*Timer`/`*Consumer` in `interfaces/<trigger>/`.
+- (d) a row matching no file → delete the dead placement.
+
+The kit default is `placements: []`, so an audit of any repo reports `N/A CA-23` until that repo
+declares its placements. `init` ships them: the template's table is `PROJECT_PLACEMENTS` in
+`arch-checks.ts`, one row per directory with explicit filenames at the roots (`src/main.ts`,
+`src/bootstrap/*.ts`, `src/infrastructure/env.ts`) and no catch-all. `projectConfig()` = defaults +
+that table; `architecture.test.ts` uses it, and so does the CLI when `--root` is the project
+itself. An init'ed project therefore starts adopted and green, and a new kind of file adds one
+tight row in the same change.
 
 ## Unlayered / smell-scan mode — and a precision fix from auditing real code
 

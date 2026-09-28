@@ -28,7 +28,7 @@ func main() {
 func run(argv []string) int {
 	fs := flag.NewFlagSet("archcheck", flag.ContinueOnError)
 	root := fs.String("root", "", "repo root to audit (required)")
-	configPath := fs.String("config", "", "JSON file overriding DefaultConfig() fields (RP-1..RP-6)")
+	configPath := fs.String("config", "", "JSON file overriding DefaultConfig() fields (RP-1..RP-6, CA-23); default: <root>/archcheck.json if present")
 	format := fs.String("format", "text", "text|json")
 	writeBaseline := fs.Bool("write-baseline", false, "write the current findings as the RP-4 ratchet baseline and exit")
 	fs.SetOutput(os.Stderr)
@@ -40,17 +40,18 @@ func run(argv []string) int {
 		return 2
 	}
 
-	cfg := checks.DefaultConfig()
+	// --config overlays DefaultConfig and replaces the auto-loaded <root>/archcheck.json; without
+	// it, that file is applied when present (ProjectConfig), else the kit defaults.
+	var cfg checks.Config
+	var err error
 	if *configPath != "" {
-		data, err := os.ReadFile(*configPath)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "archcheck:", err)
-			return 2
-		}
-		if err := json.Unmarshal(data, &cfg); err != nil {
-			fmt.Fprintln(os.Stderr, "archcheck: invalid --config:", err)
-			return 2
-		}
+		cfg, err = checks.LoadConfig(*configPath, false)
+	} else {
+		cfg, err = checks.ProjectConfig(*root)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "archcheck:", err)
+		return 2
 	}
 
 	c, err := checks.NewCtx(*root, cfg)

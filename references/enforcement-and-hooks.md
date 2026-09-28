@@ -29,6 +29,7 @@ leaves code silently unchecked.
 | RP-4 | Refactor only: existing violations at ratchet start | `arch-baseline` file (generated, rule id + `path:symbol`, no line numbers) | a NEW violation fails; a FIXED violation still listed fails: `baseline entry resolved; remove it (RP-4)` — shrink-only |
 | RP-5 | Wiring module renamed/moved (CA-15 scans it by path) | `WIRING_MODULE` constant in the arch test | `wiring module not found at <path>; update WIRING_MODULE (RP-5)` |
 | RP-6 | New generated-code directory | `GENERATED_DIRS` in the arch test | hand-written-code checks fire on the generated files (loud, obvious) |
+| RP-7 | A new KIND of file (no existing placement row fits), or a kind of file disappears (CA-23; only once the project has adopted a placement manifest) | the `placements` manifest in the arch test config, plus the matching row in `docs/architecture.md` "Where does new code go" | `<file> matches no placement row` / `placement row <glob> matches no file` |
 
 ### Everywhere-allowed libraries (global RP-2)
 
@@ -52,25 +53,27 @@ Keep the list to about three per language, each entry with a reason and an owner
 | Go | `github.com/google/uuid` | rarely needed beyond this; stdlib covers most types | same |
 
 Nothing else is a registration point. If a proposed check would need a per-component edit, redesign
-it to glob a ring directory instead.
+it to glob a ring directory instead. RP-7 is per KIND of file (a glob row), not per file. A new
+component that fits an existing row needs no edit. No row fits → STOP and ask the user; never widen
+a row to make a file pass.
 
 ## Where checks run
 
 1. **Primary — the normal test suite.** Arch tests live in the unit suite (`tests/unit/test_architecture.*` or the lang equivalent). No hook needed; `<test command>` alone goes red. Import contracts run with no cache.
 2. **Optional — pre-commit hook.** Runs the arch tests only (fast, seconds). Opt-in.
 3. **Optional — CI job.** Runs the full audit (arch tests + import contracts + type-check of support helpers + generator diff). Opt-in.
-4. **Optional — agent hook** (only where the agent supports hooks, e.g. Claude Code `settings.json` via its `update-config` skill). Same protocol below. Agents without hooks: skip this option.
+4. **Optional — agent stop-gate** (only where the agent supports hooks: Claude Code `Stop`/`SubagentStop` in `.claude/settings.json`). The agent cannot end a turn, and a subagent cannot hand back, while the arch gate is red. Otherwise an agent can finish with checks red or never run. Same protocol below; mechanics in §Agent stop-gate. Agents without hooks: skip this option.
 
 ## Install protocol (every mode, every hook/CI job)
 
 Never auto-install. In order:
 
 1. Fill in and show the user the warning block below, verbatim apart from the `<…>` fields.
-2. Ask the user to choose one: "Install pre-commit hook", "Install CI job", "Install both", "Skip — tests only" (Claude Code: `AskUserQuestion`; other agents: ask in chat). Stop and wait for the answer.
-3. Install exactly what was chosen. Nothing when skipped.
+2. Ask the user to choose (Claude Code: `AskUserQuestion`, multi-select; other agents: ask in chat): "Install pre-commit hook", "Install CI job", "Install agent stop-gate (Claude Code Stop/SubagentStop hook)", "Skip — tests only". Offer the stop-gate only when the agent is Claude Code. Stop and wait for the answer.
+3. Install exactly what was chosen. Nothing when skipped. The stop-gate follows §Agent stop-gate step by step.
 4. Record the decision (choice, date, files written, uninstall command) in the project's `docs/architecture.md` §Enforcement decisions.
 
-Done when: the decision row exists in `docs/architecture.md`, and — if something was installed — one run of it passed.
+Done when: the decision row exists in `docs/architecture.md`, and — if something was installed — one run of it passed (for the stop-gate: the green and the red hand-test below).
 
 ### Warning block (show verbatim)
 
@@ -80,10 +83,13 @@ ARCHITECTURE CHECK INSTALL — please read before approving
 What will be installed:
   <pre-commit: .git/hooks/pre-commit | .pre-commit-config.yaml entry | lefthook/husky entry>
   <CI: .github/workflows/architecture.yml | .gitlab-ci.yml job>
+  <agent stop-gate: <service>/scripts/arch-gate.sh + Stop/SubagentStop entries merged into .claude/settings.json>
 What it runs:
   <exact command, e.g. uv run pytest tests/unit/test_architecture.py -q>
 How long:
-  <measured seconds on this repo>  (pre-commit runs on every commit)
+  <measured seconds on this repo>  (pre-commit runs on every commit;
+  the stop-gate runs every time the agent tries to finish while <service> has changes — a red
+  gate blocks the agent until it is green or you interrupt)
 
 You will need to edit check config ONLY at these registration points:
   RP-1 new ring / top-level package      -> <ring registry file>
@@ -92,10 +98,38 @@ You will need to edit check config ONLY at these registration points:
   RP-4 ratchet baseline (refactor only, shrink-only) -> <baseline file>
   RP-5 wiring module moved               -> <arch test file>
   RP-6 new generated-code directory      -> <arch test file>
+  RP-7 new kind of file (placement row)  -> <arch test file> placements + docs/architecture.md
 A new component inside an existing ring needs NO config.
 Forgetting a registration point fails the check loudly with the file to edit.
 
 Bypass once:   git commit --no-verify     (CI still runs if installed)
-Uninstall:     <rm .git/hooks/pre-commit | remove the entry from <config> | delete <workflow file>>
+Uninstall:     <rm .git/hooks/pre-commit | remove the entry from <config> | delete <workflow file> |
+                remove the Stop/SubagentStop entries from .claude/settings.json + rm <service>/scripts/arch-gate.sh>
 The same checks always run in the normal test suite regardless of this choice.
 ```
+
+## Agent stop-gate
+
+Why: R13. In chat-v2, agents ended turns (and subagents handed back packets) with the arch checks
+red or never run, and the misplacements went unnoticed until a later review. A `Stop`/`SubagentStop`
+hook that exits 2 makes Claude Code refuse the stop and feed the hook's stderr back to the agent.
+
+Template: `templates/hooks/arch-gate.sh` (language-agnostic) and
+`templates/hooks/claude-settings.snippet.json`. How the script behaves:
+
+- **Quiet no-op** (exit 0) unless the service dir has uncommitted or untracked changes matching `WATCH_REGEX`. Other work in the repo pays nothing.
+- It resolves the service dir and repo root from the script's own location, never from the cwd.
+- **Red** → a summary, the rerun command, "fix the code, not the check / STOP and report", and the last 40 lines of output, all to stderr; exit 2.
+- `stop_hook_active` is read and printed but **never bypasses** the gate. The loop ends when the gate is green or the user interrupts.
+
+Install steps (only after the user chose it in §Install protocol):
+
+1. Copy `templates/hooks/arch-gate.sh` to `<service>/scripts/arch-gate.sh` and `chmod +x` it. Set the three variables at the top from `lang/<lang>.md` §Hook commands: `SERVICE_DIR_FROM_SCRIPT` (`..`), `GATE_CMD` (the arch test command, fail-fast) and `WATCH_REGEX` (the kit's source and config files).
+2. **Merge, never overwrite**, `.claude/settings.json` at the REPO root (the project dir Claude Code opens). If the file exists, add the two entries from the snippet to the existing `hooks.Stop` / `hooks.SubagentStop` arrays and keep every other key and hook. In the command, replace `<service>` with the service path relative to the repo root, or drop the `/<service>` segment when the service is the repo root. Keep `"$CLAUDE_PROJECT_DIR"` quoted.
+3. **Check that the settings file can be committed:** `git check-ignore -v .claude/settings.json`. If it prints a match, the file is ignored and the gate would exist only on this machine. Tell the user which `.gitignore` line matches. Propose replacing a `/.claude/` rule with `/.claude/*` plus `!/.claude/settings.json` (chat-v2's `.gitignore` ignored `/.claude/` and made the gate uncommittable). Apply the change only when the user says yes. If they say no, record in `docs/architecture.md` that the gate is local-only.
+4. `bash -n <service>/scripts/arch-gate.sh`.
+5. Hand-test all three cases, with the hook JSON on stdin as Claude Code sends it:
+   - **No-op:** clean tree → `echo '{}' | <service>/scripts/arch-gate.sh; echo $?` prints `0`, no output.
+   - **Red:** add an untracked probe that breaks a rule (the init mutation from `lang/<lang>.md`, or a file no placement row matches) → exit `2`, and stderr names the rule and `file:line`. Run it again with `{"stop_hook_active": true}` → still `2`.
+   - **Green:** delete the probe, touch a watched file → exit `0`.
+6. Record the decision row (files: the script and `.claude/settings.json`; uninstall: remove the two entries and the script). Tell the user to start a new Claude Code session so the hook loads; `/hooks` lists it.

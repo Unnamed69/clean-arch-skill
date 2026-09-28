@@ -26,6 +26,22 @@ in the normal test suite.
 
 Ports live in `<src>/use_cases/ports/`. Null Objects live beside their port.
 
+## Where does new code go
+
+One row per KIND of file. It mirrors the `placements` manifest (CA-23) row for row. A new kind of file needs a row here AND in the manifest, in the same change.
+
+| Placement glob | Role | Type names |
+|---|---|---|
+| `<src>/use_cases/<feature>/*.<ext>` | a feature's interactors + the pure policies they compose | verb names (`CreateGreeting`), no adapter suffix |
+| `<src>/use_cases/ports/*.<ext>` | port interfaces + crossing records + Null Objects | the abstraction (`GreetingStore`, `NoNotifier`) |
+| `<src>/interfaces/http/handlers/*.<ext>` | route-owning handlers | `*Handler` |
+| `<src>/interfaces/scheduling/*.<ext>` | timers / queue consumers calling inward | `*Timer`, `*Consumer` |
+| `<src>/infrastructure/providers/<tech>/*_provider.<ext>` | service lifecycle owner, sole SDK/settings reader | `*Provider` |
+| `<src>/infrastructure/repositories/<tech>/*_repository.<ext>` | port over a provider | `<Tech><Thing>Repository` |
+| <…> | <…> | <…> |
+
+No row fits → STOP and ask. Never park a file at a package root and never widen a row.
+
 ## Rules in force
 
 | Id | Rule (one line) |
@@ -52,6 +68,7 @@ Ports live in `<src>/use_cases/ports/`. Null Objects live beside their port.
 | CA-20 domain-holds-enterprise-knowledge | domain = entities, value objects, id spellings; pipeline policy lives in `use_cases/<feature>/` |
 | CA-21 adapters-take-data-not-policy | providers/repositories import only use-case ports/dto/errors/config; the interactor passes WHAT, the adapter decides HOW |
 | CA-22 infrastructure-holds-only-adapters | infrastructure holds only `providers/`, `repositories/`, generated code and settings; nothing loose at its root |
+| CA-23 placement-manifest | every source file matches one placement row (glob → role → type-name pattern); no `*Driver`/`*Scheduler` types; no dead rows |
 
 Full text, incidents and exemptions: the `clean-arch` skill, `references/rules.md`.
 
@@ -73,6 +90,7 @@ A new component inside an existing ring needs no config. Only these edits touch 
 | RP-4 | ratchet baseline (refactor only) | `<baseline file>` — shrink-only |
 | RP-5 | wiring module moved | `<arch test file>` `WIRING_MODULE` |
 | RP-6 | new generated dir | `<arch test file>` `GENERATED_DIRS` |
+| RP-7 | new kind of file | `<arch test file>` `placements` + "Where does new code go" above |
 
 ## Tolerated exceptions
 
@@ -87,19 +105,50 @@ A new component inside an existing ring needs no config. Only these edits touch 
 | <YYYY-MM-DD> | <choice> | <files> | <command> |
 ```
 
-## (b) Section for the project's `CLAUDE.md` / `AGENTS.md` (≤20 lines)
+## (b) Agent rules file — `CLAUDE.md` / `AGENTS.md` at the SERVICE root (≤40 lines)
 
-Append; do not rewrite existing content.
+Why: R13. chat-v2's placement rules lived in the README, and nothing made an agent read them, so
+misplaced files kept landing with every gate green. Agents load `CLAUDE.md`/`AGENTS.md` without
+being asked. Write the file the agent reads (`CLAUDE.md` for Claude Code, `AGENTS.md` for the
+others; when both are used, make one a one-line pointer to the other). If the file exists, append
+this as a section and do not rewrite what is there.
+
+When the service is nested (monorepo), also add ONE line to the repo-root `CLAUDE.md`/`AGENTS.md`:
+`Working in <service>/: read and follow <service>/CLAUDE.md (architecture rules, mandatory).`
 
 ```markdown
-## Architecture
+# <service> — agent rules (mandatory)
 
-- Layout, rules and registration points: `docs/architecture.md`. Rule ids `CA-xx` come from the `clean-arch` skill.
-- Before every commit run `<arch test command>` (also part of `<test command>`).
-- Dependencies point inward: utils ← domain ← use_cases ← interfaces | infrastructure ← bootstrap ← main.
-- Ports (interfaces + the records crossing them) live in `<src>/use_cases/ports/`; Null Objects beside them.
-- Collaborators arrive through constructors; `wire()` in `<src>/bootstrap/` builds the graph and opens nothing.
-- Settings and SDK imports live only in `<src>/infrastructure/providers/`.
-- Handlers take use cases, never ports. Timers/queue consumers are triggers in `<src>/interfaces/<trigger>/`; infrastructure holds only providers, repositories, generated code, settings.
-- New component in an existing ring: no config needed. New ring, new third-party lib in a restricted ring, or a tolerated exception: see "Registration points" in `docs/architecture.md`.
+<Language> service, Clean-Architecture rings. Source of truth: `docs/architecture.md` (rings, "Where does new code go", registration points). Rule ids `CA-xx` come from the `clean-arch` skill.
+
+## Ring map (imports point inward only)
+- `<src>/utils/` (0, stdlib) → `<src>/domain/` (1) → `<src>/use_cases/` (2: `<feature>/`, `ports/`, `dto/`, `config`, `errors`)
+- `<src>/interfaces/` (3: `http/`, `scheduling/` — entry points that call use cases)
+- `<src>/infrastructure/` (sibling of interfaces; neither imports the other): `providers/`, `repositories/`, <generated dir>, settings — nothing else at its root
+- `<src>/bootstrap/` (composition root) → `<entry file>`
+
+## Placement
+- Before creating any file, class or module: find its row in `docs/architecture.md` "Where does new code go" and state the row in your plan/report.
+- No row fits → STOP and ask the user. Never park a file at a package root, never add an exemption, never widen a check, contract or placement row.
+- A new kind of file needs a new docs row AND a new `placements` row in `<arch test file>`, in the same change.
+- A docstring/comment explaining why a file lives where it does is itself a finding — stop and report it.
+- Provider needs a repository's capability → a narrow interface owned by the provider, satisfied by the repository, wired in `<wiring module>`.
+
+## Naming
+- Handlers `*Handler`; triggers `*Timer` / `*Consumer` in `<src>/interfaces/scheduling/` (never `*Driver` / `*Scheduler`).
+- Providers `*Provider` in `providers/<tech>/`; repositories `<Tech><Thing>Repository` in `repositories/<tech>/`.
+- Use cases named for their verb (`CreateGreeting`); ports name the abstraction, never the technology.
+- File name = the main type's name in the language's file-name case.
+
+## Collaborators
+- Collaborators arrive through constructors; `wire()` builds the graph and opens nothing. Settings and SDK imports only in `providers/`. Handlers take use cases, never ports.
+
+## Gate
+`<arch test command>` (also part of `<test command>`).
+- <Enforced by the Stop/SubagentStop hook (`scripts/arch-gate.sh`): you cannot finish while it is red.>
+- A tripwire fails → STOP and report it verbatim. Never narrow, skip or exempt it, and never edit the check to make your change pass.
 ```
+
+Before writing it, fill every `<…>`. Delete the hook line if the stop-gate was not installed, and
+drop rings the project does not have. Keep the file to 40 lines or fewer: it is loaded into every
+agent turn.

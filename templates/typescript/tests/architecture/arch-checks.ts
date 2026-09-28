@@ -108,6 +108,15 @@ export interface ArchException {
   owner: string;
 }
 
+// CA-23: one row of the closed-world placement manifest. `glob` is repo-root-relative POSIX
+// (`*` never crosses `/`, `**` any depth); `classNames` is a regex source that every exported
+// top-level class/interface/type alias/enum in a matching file must fullmatch (null = unchecked).
+export interface Placement {
+  glob: string;
+  role: string;
+  classNames: string | null;
+}
+
 export interface Config {
   // RP-1: the source root and the ring registry. A directory appearing directly under `srcRoot`
   // that is not a ring's `path` here (and not in `generatedDirs`) fails loudly — see
@@ -179,6 +188,15 @@ export interface Config {
 
   // Where to read path aliases (tsconfig `paths`) from, relative to repo root.
   tsconfigPath: string;
+
+  // CA-23: the closed-world placement manifest — every hand-written file under srcRoot matches
+  // exactly one row, first match wins. Empty (the default) = not adopted (N/A), so a foreign-repo
+  // audit never floods; this project declares its rows in `PROJECT_PLACEMENTS` (`projectConfig()`).
+  // Never a broad catch-all to turn a finding green.
+  placements: Placement[];
+  // CA-23: top-level type names no file may declare (a loop that fires a use case is a
+  // *Timer/*Consumer in interfaces/<trigger>/, not a *Scheduler/*Driver).
+  bannedTypeSuffixes: string[];
 }
 
 export function defaultConfig(): Config {
@@ -235,8 +253,40 @@ export function defaultConfig(): Config {
     queriesDir: null,
     sqlKeywordPattern: String.raw`\b(SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM|CREATE\s+TABLE|WITH)\b`,
     tsconfigPath: "tsconfig.json",
+    placements: [], // CA-23 not adopted by default; a project supplies its own (projectConfig)
+    bannedTypeSuffixes: ["Driver", "Scheduler"],
   };
 }
+
+/**
+ * CA-23: THIS project's placement manifest — the template's own tree, one row per directory,
+ * explicit filenames at the roots, no catch-all. A new kind of file adds one tight row here in
+ * the same change.
+ */
+export const PROJECT_PLACEMENTS: Placement[] = [
+  { glob: "src/main.ts", role: "entrypoint", classNames: null },
+  { glob: "src/bootstrap/container-builder.ts", role: "composition root", classNames: String.raw`ContainerBuilder(Factories)?` },
+  { glob: "src/bootstrap/container.ts", role: "container", classNames: String.raw`Container|ContainerDeps|Lifecycle` },
+  { glob: "src/bootstrap/server.ts", role: "server lifecycle", classNames: String.raw`Server` },
+  { glob: "src/utils/*.ts", role: "utils (free functions)", classNames: null },
+  { glob: "src/domain/entities/*.ts", role: "entity", classNames: String.raw`[A-Z][A-Za-z0-9]*` },
+  { glob: "src/use-cases/dto/*.ts", role: "dto", classNames: String.raw`[A-Z][A-Za-z0-9]*(Request|Response)` },
+  { glob: "src/use-cases/ports/*.ts", role: "port", classNames: String.raw`[A-Z][A-Za-z0-9]*` },
+  { glob: "src/use-cases/*/*.ts", role: "interactor or feature policy", classNames: String.raw`[A-Z][A-Za-z0-9]*` },
+  { glob: "src/infrastructure/env.ts", role: "settings", classNames: String.raw`Env` },
+  { glob: "src/infrastructure/providers/*/*-provider.ts", role: "provider", classNames: String.raw`[A-Z][A-Za-z0-9]*Provider|FetchLike` },
+  { glob: "src/infrastructure/repositories/*/*-repository.ts", role: "repository", classNames: String.raw`[A-Z][A-Za-z0-9]*Repository` },
+  { glob: "src/interfaces/http/handlers/*.ts", role: "http handler", classNames: String.raw`([A-Z][A-Za-z0-9]*)?Handler` },
+];
+
+/** This project's own Config: the defaults plus its placement manifest. The vitest wrapper uses
+ * it; the CLI uses it only when `--root` is this project (a foreign repo gets `defaultConfig()`). */
+export function projectConfig(): Config {
+  return { ...defaultConfig(), placements: [...PROJECT_PLACEMENTS] };
+}
+
+// The repo this file lives in (tests/architecture/ → two levels up).
+const OWN_PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 // =====================================================================================
 // Finding
@@ -1627,6 +1677,155 @@ export function checkCA22(ctx: Ctx): Finding[] {
 }
 
 // =====================================================================================
+// CA-23 placement-manifest
+//
+// D: import contracts only police the folders they name, and nothing checked names — in chat-v2
+// misplaced and misnamed classes landed with every gate green. A closed-world manifest closes it:
+// every hand-written file under srcRoot matches exactly one `placements` row (first match wins),
+// its exported top-level types fullmatch that row's `classNames`, no top-level type anywhere ends
+// in a `bannedTypeSuffixes` entry, and no row is dead. Empty `placements` = not adopted (N/A).
+// =====================================================================================
+
+/** Glob -> anchored RegExp. `*` and `?` never cross `/`; `**` spans any depth (`**` + `/` may be empty). */
+export function globToRegExp(glob: string): RegExp {
+  let out = "";
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i] as string;
+    if (c === "*" && glob[i + 1] === "*") {
+      if (glob[i + 2] === "/") {
+        out += "(?:.*/)?";
+        i += 2;
+      } else {
+        out += ".*";
+        i += 1;
+      }
+    } else if (c === "*") {
+      out += "[^/]*";
+    } else if (c === "?") {
+      out += "[^/]";
+    } else {
+      out += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+    }
+  }
+  return new RegExp(`^${out}$`);
+}
+
+interface TopLevelType {
+  name: string;
+  line: number;
+  exported: boolean;
+}
+
+function topLevelTypes(ctx: Ctx, file: string): TopLevelType[] {
+  const ts = ctx.ts;
+  const sf = ctx.sourceFile(file);
+  const decls: TopLevelType[] = [];
+  const reExported = new Set<string>();
+  for (const stmt of sf.statements) {
+    if (
+      ts.isClassDeclaration(stmt) ||
+      ts.isInterfaceDeclaration(stmt) ||
+      ts.isTypeAliasDeclaration(stmt) ||
+      ts.isEnumDeclaration(stmt)
+    ) {
+      if (!stmt.name) continue; // `export default class {}` has no name to check
+      const exported = (ts.getCombinedModifierFlags(stmt) & ts.ModifierFlags.Export) !== 0;
+      decls.push({ name: stmt.name.text, line: ctx.lineOf(stmt, sf), exported });
+    } else if (
+      ts.isExportDeclaration(stmt) &&
+      !stmt.moduleSpecifier &&
+      stmt.exportClause &&
+      ts.isNamedExports(stmt.exportClause)
+    ) {
+      for (const el of stmt.exportClause.elements) reExported.add((el.propertyName ?? el.name).text);
+    }
+  }
+  return decls.map((d) => (reExported.has(d.name) ? { ...d, exported: true } : d));
+}
+
+export function checkCA23(ctx: Ctx): Finding[] | null {
+  const placements = ctx.config.placements;
+  if (placements.length === 0) return null;
+  const compiled = placements.map((p) => ({
+    placement: p,
+    glob: globToRegExp(p.glob),
+    names: p.classNames === null ? null : new RegExp(`^(?:${p.classNames})$`),
+  }));
+  const used = new Set<number>();
+  const findings: Finding[] = [];
+  const name = "placement-manifest";
+
+  for (const file of ctx.files()) {
+    const rel = ctx.relPath(file);
+    const types = topLevelTypes(ctx, file);
+    for (const t of types) {
+      const suffix = ctx.config.bannedTypeSuffixes.find((s) => t.name.endsWith(s));
+      if (suffix === undefined) continue;
+      findings.push(
+        makeFinding(
+          "CA-23",
+          name,
+          rel,
+          t.line,
+          `top-level type \`${t.name}\` ends in banned suffix '${suffix}'`,
+          "a loop that fires a use case is a *Timer/*Consumer in interfaces/<trigger>/",
+          t.name,
+        ),
+      );
+    }
+
+    const idx = compiled.findIndex((c) => c.glob.test(rel));
+    if (idx === -1) {
+      findings.push(
+        makeFinding(
+          "CA-23",
+          name,
+          rel,
+          0,
+          "no placement matches this file",
+          "no placement matches — find the row in the project's placement table; if none fits, STOP and ask. Never add a broad pattern to make this pass",
+          stem(file),
+        ),
+      );
+      continue;
+    }
+    used.add(idx);
+    const row = compiled[idx];
+    if (!row || !row.names) continue;
+    for (const t of types) {
+      if (!t.exported || row.names.test(t.name)) continue;
+      findings.push(
+        makeFinding(
+          "CA-23",
+          name,
+          rel,
+          t.line,
+          `exported \`${t.name}\` does not match /${row.placement.classNames}/ of placement '${row.placement.role}' (${row.placement.glob})`,
+          "rename it or move it to the directory its role belongs in",
+          t.name,
+        ),
+      );
+    }
+  }
+
+  compiled.forEach((c, i) => {
+    if (used.has(i)) return;
+    findings.push(
+      makeFinding(
+        "CA-23",
+        name,
+        c.placement.glob,
+        0,
+        `placement '${c.placement.role}' (${c.placement.glob}) matches no file`,
+        "delete the dead placement",
+        c.placement.role,
+      ),
+    );
+  });
+  return findings;
+}
+
+// =====================================================================================
 // RP-1 / RP-5 meta-checks
 // =====================================================================================
 
@@ -1720,6 +1919,7 @@ export const MECHANICAL_CHECKS: Record<string, (ctx: Ctx) => Finding[] | null> =
   "CA-18": checkCA18, // returns null (n/a) when not adopted
   "CA-21": checkCA21,
   "CA-22": checkCA22,
+  "CA-23": checkCA23, // returns null (n/a) when not adopted
 };
 
 export const SEVERITY: Record<string, string> = {
@@ -1744,6 +1944,7 @@ export const SEVERITY: Record<string, string> = {
   "CA-19": "S4",
   "CA-21": "S1",
   "CA-22": "S1",
+  "CA-23": "S3",
   "RP-1": "S1",
   "RP-3": "S1",
   "RP-4": "S1",
@@ -2134,7 +2335,7 @@ export async function main(argv: string[]): Promise<number> {
   const args = parseArgs(argv);
   const root = path.resolve(args.root);
 
-  let config = defaultConfig();
+  let config = root === OWN_PROJECT_ROOT ? projectConfig() : defaultConfig();
   if (args.config) {
     const overrides = JSON.parse(fs.readFileSync(args.config, "utf8")) as Partial<Config>;
     config = { ...config, ...overrides };

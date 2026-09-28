@@ -32,9 +32,9 @@ just needs the two `Config` fields set once.
 | Composition root | `ContainerBuilder.wire() -> Container` (sync `def`, no I/O) + `Container.start()`/`Container.aclose()` (async, own the lifecycle) |
 | Entry point | `app/main.py`, one `def main() -> None`, called under `if __name__ == "__main__":` |
 
-## Registration points (RP-1…RP-6) — where they live in this repo
+## Registration points (RP-1…RP-7) — where they live in this repo
 
-All six live in ONE place: the `Config` dataclass at the top of
+All seven live in ONE place: the `Config` dataclass at the top of
 `tests/architecture/arch_checks.py`.
 
 | Id | Config field(s) |
@@ -45,6 +45,7 @@ All six live in ONE place: the `Config` dataclass at the top of
 | RP-4 | `Config.baseline_file` |
 | RP-5 | `Config.wiring_module` |
 | RP-6 | `Config.generated_dirs` |
+| RP-7 | `PROJECT_PLACEMENTS` (right below `Config`; `project_config()` puts it into `Config.placements`) + `Config.banned_type_suffixes` |
 
 A project whose layout differs from the template does not edit `arch_checks.py` — it passes
 `--config path/to/overrides.json` with the same key names, or copies `arch_checks.py` in and edits
@@ -77,6 +78,7 @@ project owns its copy after `init`).
 | CA-20 domain-holds-enterprise-knowledge | review — list domain classes with their consumers; a class consumed by one feature only is a finding (no check function, no cheap mechanical proof) | n/a — inspect `app/domain/` by reading |
 | CA-21 adapters-take-data-not-policy | `check_ca_21` — providers/repositories may import `use_cases` only through `ports`/`dto`/`errors`/`config` | `pytest tests/architecture -k CA-21` |
 | CA-22 infrastructure-holds-only-adapters | `check_ca_22` — every `.py` under `app/infrastructure/` is in `Config.providers_dir`/`repositories_dir`/`generated_dirs`, is `Config.settings_module`, or is `infrastructure/__init__.py` | `pytest tests/architecture -k CA-22` |
+| CA-23 placement-manifest | `check_ca_23`. It returns `None` (N/A) when `Config.placements` is empty. Otherwise every `.py` under `src_root` (minus generated dirs) must match a row, first match wins, globs repo-root relative (`glob_regex`: `*` never crosses `/`, `**/` = zero or more dirs). Public top-level `class`/`type` names must fullmatch the row's `class_names` (`None` = not policed, `NO_CLASSES` = `(?!)`). No class anywhere may end in `banned_type_suffixes` (a leading `_` is ignored). Every row must match a file. The template's own manifest is `PROJECT_PLACEMENTS`: the pytest wrapper uses `project_config()`, and the CLI uses it only when `--root` is this project. | `pytest tests/architecture -k CA-23` |
 
 Everything else in `rules.md` for each rule (the "why", the smell, the full fix) is prose; the
 table above is the mechanical half only.
@@ -98,6 +100,9 @@ Audit a repo directly, no pytest, no installed deps:
 python3 tests/architecture/arch_checks.py --root <repo>
 python3 tests/architecture/arch_checks.py --root <repo> --config overrides.json --format json
 ```
+
+A foreign repo gets CA-23 `N/A` unless its `--config` JSON carries `"placements": [{"glob", "role",
+"class_names"}, …]`.
 
 ## Init mutation check
 
@@ -156,6 +161,14 @@ jobs:
       - run: uv run pytest -q
       - run: uv run ruff check .
       - run: uv run mypy app tests/support
+```
+
+**Agent stop-gate** (`templates/hooks/arch-gate.sh`, installed per `references/enforcement-and-hooks.md` §Agent stop-gate). Set these variables at the top of the script:
+
+```sh
+SERVICE_DIR_FROM_SCRIPT=".."
+GATE_CMD="uv run pytest tests/architecture -q -x --tb=short"
+WATCH_REGEX='(\.py|/pyproject\.toml|/clean-arch\.json)$'
 ```
 
 ## Audit command

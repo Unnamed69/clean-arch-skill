@@ -33,9 +33,19 @@ var (
 	archcheckDir = filepath.Join(here(), "..", "..", "templates", "go", "tools", "archcheck")
 )
 
+// fixtureConfig is the kit default (CA-23 N/A). The CA-23 fixtures load their own table
+// (fixtures/ca23_placements.json).
+func fixtureConfig() checks.Config {
+	return checks.DefaultConfig()
+}
+
 func runAll(t *testing.T, root string) []checks.Finding {
 	t.Helper()
-	cfg := checks.DefaultConfig()
+	return runAllWith(t, root, fixtureConfig())
+}
+
+func runAllWith(t *testing.T, root string, cfg checks.Config) []checks.Finding {
+	t.Helper()
 	c, err := checks.NewCtx(root, cfg)
 	if err != nil {
 		t.Fatalf("NewCtx(%s): %v", root, err)
@@ -129,8 +139,16 @@ func TestCleanFixtureYieldsNothing(t *testing.T) {
 }
 
 func TestTemplateItselfYieldsNothing(t *testing.T) {
+	// ProjectConfig picks up templates/go/archcheck.json: the template ships CA-23 adopted and green.
 	templateRoot := filepath.Join(here(), "..", "..", "templates", "go")
-	found := runAll(t, templateRoot)
+	cfg, err := checks.ProjectConfig(templateRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Placements) == 0 {
+		t.Fatal("templates/go/archcheck.json must ship the CA-23 placement table")
+	}
+	found := runAllWith(t, templateRoot, cfg)
 	if len(found) != 0 {
 		t.Errorf("expected zero findings, got %d", len(found))
 		for _, f := range found {
@@ -142,7 +160,7 @@ func TestTemplateItselfYieldsNothing(t *testing.T) {
 // ---- meta-checks ----
 
 func TestRP1UnknownTopLevelPackage(t *testing.T) {
-	cfg := checks.DefaultConfig()
+	cfg := fixtureConfig()
 	c, err := checks.NewCtx(filepath.Join(fixturesDir, "rp1_unknown_package"), cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -164,7 +182,7 @@ func TestRP1UnknownTopLevelPackage(t *testing.T) {
 }
 
 func TestRP1EmptyRing(t *testing.T) {
-	cfg := checks.DefaultConfig()
+	cfg := fixtureConfig()
 	c, err := checks.NewCtx(filepath.Join(fixturesDir, "rp1_empty_ring"), cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -182,7 +200,7 @@ func TestRP1EmptyRing(t *testing.T) {
 }
 
 func TestRP3StaleException(t *testing.T) {
-	cfg := checks.DefaultConfig()
+	cfg := fixtureConfig()
 	cfg.ArchExceptions = []checks.ArchException{
 		{Rule: "CA-05", Path: "internal/domain/nonexistent.go", Reason: "made up", Owner: "nobody"},
 	}
@@ -199,7 +217,7 @@ func TestRP3StaleException(t *testing.T) {
 
 func TestRP4BaselineResolvedEntryMustBeRemoved(t *testing.T) {
 	root := filepath.Join(fixturesDir, "rp4_baseline")
-	cfg := checks.DefaultConfig()
+	cfg := fixtureConfig()
 	c, err := checks.NewCtx(root, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -224,7 +242,7 @@ func TestRP4BaselineSuppressesAStillPresentViolation(t *testing.T) {
 	// The other half of the ratchet: an entry that STILL matches a current finding must be
 	// suppressed from the report entirely (not a FAIL, not an RP-4 either).
 	root := filepath.Join(fixturesDir, "ca06_free_function")
-	cfg := checks.DefaultConfig()
+	cfg := fixtureConfig()
 	c, err := checks.NewCtx(root, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -248,7 +266,7 @@ func TestRP4BaselineSuppressesAStillPresentViolation(t *testing.T) {
 }
 
 func TestRP5MissingWiringModule(t *testing.T) {
-	cfg := checks.DefaultConfig()
+	cfg := fixtureConfig()
 	c, err := checks.NewCtx(filepath.Join(fixturesDir, "rp5_missing_wiring"), cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -263,7 +281,7 @@ func TestRP5MissingWiringModule(t *testing.T) {
 // ---- unlayered mode ----
 
 func TestUnlayeredFixtureHasNoRingDirectories(t *testing.T) {
-	cfg := checks.DefaultConfig()
+	cfg := fixtureConfig()
 	c, err := checks.NewCtx(filepath.Join(fixturesDir, "unlayered"), cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -274,7 +292,7 @@ func TestUnlayeredFixtureHasNoRingDirectories(t *testing.T) {
 }
 
 func TestUnlayeredSmellScanFindsTheSeededSmells(t *testing.T) {
-	cfg := checks.DefaultConfig()
+	cfg := fixtureConfig()
 	c, err := checks.NewCtx(filepath.Join(fixturesDir, "unlayered"), cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -289,7 +307,7 @@ func TestUnlayeredSmellScanFindsTheSeededSmells(t *testing.T) {
 }
 
 func TestLayeredFixtureIsNotTreatedAsUnlayered(t *testing.T) {
-	cfg := checks.DefaultConfig()
+	cfg := fixtureConfig()
 	c, err := checks.NewCtx(filepath.Join(fixturesDir, "clean_ok"), cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -302,7 +320,7 @@ func TestLayeredFixtureIsNotTreatedAsUnlayered(t *testing.T) {
 func TestLoneUtilsDirIsNotTreatedAsLayered(t *testing.T) {
 	// Part A regression (mirrors the Python/TS kits' unlayered_lone_utils fixture): a vibe-coded
 	// repo with only internal/utils/ (plus unregistered routes/, db/) must run smell-scan mode.
-	cfg := checks.DefaultConfig()
+	cfg := fixtureConfig()
 	c, err := checks.NewCtx(filepath.Join(fixturesDir, "unlayered_lone_utils"), cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -313,7 +331,7 @@ func TestLoneUtilsDirIsNotTreatedAsLayered(t *testing.T) {
 }
 
 func TestLoneUtilsSmellScanHasNoRP1AndDedupesCA09(t *testing.T) {
-	cfg := checks.DefaultConfig()
+	cfg := fixtureConfig()
 	c, err := checks.NewCtx(filepath.Join(fixturesDir, "unlayered_lone_utils"), cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -363,7 +381,8 @@ func TestCLIExitsOneOnAViolatingFixture(t *testing.T) {
 }
 
 func TestCLIExitsZeroOnTheCleanFixture(t *testing.T) {
-	stdout, code := runCLI(t, "--root", filepath.Join(fixturesDir, "clean_ok"))
+	stdout, code := runCLI(t, "--root", filepath.Join(fixturesDir, "clean_ok"),
+		"--config", filepath.Join(fixturesDir, "ca23_placements.json"))
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0; stdout=%s", code, stdout)
 	}
@@ -408,7 +427,7 @@ func TestUUIDIsAllowedInEveryRing(t *testing.T) {
 
 func TestUUIDSurvivesAConfigThatReplacesThePerRingLists(t *testing.T) {
 	root := filepath.Join(fixturesDir, "everywhere_allow_ok")
-	cfg := checks.DefaultConfig()
+	cfg := fixtureConfig()
 	cfg.ThirdPartyAllow = map[string][]checks.ThirdPartyAllowEntry{}
 	c, err := checks.NewCtx(root, cfg)
 	if err != nil {

@@ -9,7 +9,7 @@ The layer/import-contract check (CA-01 and friends) is implemented here by walki
 `ast.ImportFrom` nodes and classifying each imported module by which RING DIRECTORY it lives
 under — it does not use or require `import-linter`.
 
-Registration points (RP-1..RP-6, `references/enforcement-and-hooks.md`) all live in one place:
+Registration points (RP-1..RP-7, `references/enforcement-and-hooks.md`) all live in one place:
 the `Config` block right below. Nothing else in this file is a registration point; every check
 discovers code by globbing a ring directory.
 """
@@ -25,7 +25,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 # =====================================================================================
-# Config — EVERY registration point lives here and nothing else does (RP-1..RP-6).
+# Config — EVERY registration point lives here and nothing else does (RP-1..RP-7).
 # Override any of it with `--config <json>` (same key names) for a repo whose layout differs.
 # =====================================================================================
 
@@ -166,6 +166,89 @@ class Config:
     # CA-18: only checked when a queries dir is configured — the project has opted in to SQL.
     queries_dir: str | None = None
     sql_keyword_pattern: str = r"\b(SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM|CREATE\s+TABLE|WITH)\b"
+
+    # RP-7 / CA-23: the closed-world placement manifest. Each entry: {"glob": "app/…", "role":
+    # "...", "class_names": "<regex>" | None}. Globs are relative to the REPO ROOT (they include
+    # `src_root`); `*` never crosses `/`, `**` spans any depth (`app/**/__init__.py` also matches
+    # `app/__init__.py`). First match wins, so list specific rows first; no catch-all rows
+    # (`app/**/*.py`, `app/*.py`) — package-root files are listed by name. `class_names` must
+    # fullmatch every public top-level class/type alias in a matching file; None = not
+    # name-policed; `(?!)` = the file may hold no class. EMPTY by default: CA-23 then reports
+    # N/A (an audit of a foreign repo never explodes). A project adopts it by filling this field
+    # — the template does so with `PROJECT_PLACEMENTS` below (see `project_config()`).
+    placements: list[dict] = field(default_factory=list)
+    # CA-23: type-name suffixes banned everywhere once placements are adopted — a `*Driver` is a
+    # DB/SDK client word, a `*Scheduler` hid a timer inside a use case (rules.md CA-17).
+    banned_type_suffixes: list[str] = field(default_factory=lambda: ["Driver", "Scheduler"])
+
+
+# CA-23 name patterns reused by several PROJECT_PLACEMENTS rows.
+NO_CLASSES = r"(?!)"
+# Values and policies: any PascalCase name that does not read as an adapter or trigger.
+NOT_AN_ADAPTER = r"(?!\w*(Provider|Repository|Handler|Timer|Consumer|Guard|Mapper)$)[A-Z]\w*"
+# Ports name the abstraction (`GreetingStore`), never an implementation role.
+PORT_NAME = r"(?!\w*(Provider|Handler|Timer|Consumer|Guard|Mapper)$)[A-Z]\w*"
+
+# RP-7: this project's placement manifest (CA-23). Every hand-written file under `src_root` must
+# match a row; a new KIND of file needs a new row here (and a row in docs/architecture.md "Where
+# does new code go") in the same change. No row fits -> STOP and ask; never widen a row to pass.
+PROJECT_PLACEMENTS: list[dict] = [
+    {"glob": "app/**/__init__.py", "role": "package marker", "class_names": NO_CLASSES},
+    {"glob": "app/main.py", "role": "process entry point: main()", "class_names": NO_CLASSES},
+    {"glob": "app/utils/*.py", "role": "stdlib-only helper functions", "class_names": NO_CLASSES},
+    {"glob": "app/domain/entities/*.py", "role": "entities and value objects", "class_names": NOT_AN_ADAPTER},
+    {
+        "glob": "app/use_cases/dto/*.py",
+        "role": "what handlers get back",
+        "class_names": r"\w+(Request|Response|Dto)",
+    },
+    {
+        "glob": "app/use_cases/ports/*.py",
+        "role": "port Protocols + crossing records + Null Objects",
+        "class_names": PORT_NAME,
+    },
+    {
+        "glob": "app/use_cases/*/*.py",
+        "role": "a feature's interactors + the pure policies they compose",
+        "class_names": NOT_AN_ADAPTER,
+    },
+    {
+        "glob": "app/interfaces/http/handlers/*.py",
+        "role": "route-owning handlers + Handler protocol + request models",
+        "class_names": r"\w*Handler|\w+Request",
+    },
+    {"glob": "app/infrastructure/settings.py", "role": "the one Settings", "class_names": r"Settings"},
+    {
+        "glob": "app/infrastructure/providers/*/*_provider.py",
+        "role": "service lifecycle owner",
+        "class_names": r"\w+Provider",
+    },
+    {
+        "glob": "app/infrastructure/repositories/*/*_repository.py",
+        "role": "port over a provider",
+        "class_names": r"\w+Repository",
+    },
+    {
+        "glob": "app/bootstrap/container.py",
+        "role": "runtime bag + lifecycle",
+        "class_names": r"Container|Lifecycle",
+    },
+    {
+        "glob": "app/bootstrap/container_builder.py",
+        "role": "graph wiring",
+        "class_names": r"ContainerBuilder",
+    },
+    {"glob": "app/bootstrap/server.py", "role": "web app + server lifespan", "class_names": r"Server"},
+]
+
+# The repo root this copy of arch_checks.py belongs to (`<root>/tests/architecture/arch_checks.py`).
+OWN_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+def project_config() -> Config:
+    """This project's own Config: the defaults plus its placement manifest. The pytest wrapper
+    uses it; the CLI uses it only when `--root` is this project (a foreign repo gets `Config()`)."""
+    return Config(placements=list(PROJECT_PLACEMENTS))
 
 
 DEFAULT_CONFIG = Config()
@@ -1020,10 +1103,10 @@ _SLEEP_CALLEE_NAMES = frozenset({"sleep"})
 class _LoopWaitFinder(ast.NodeVisitor):
     """Whether an infinite-form loop's OWN body waits on the clock or the world: any `await`
     expression, an `async for`/`async with`, or a call whose callee name is `sleep` (`time.sleep`,
-    `asyncio.sleep`, a bare `sleep(...)`). Overriding the nested function/lambda visitors as no-ops (rather than calling
-    `generic_visit`) is what stops a wait inside a callback the loop merely SCHEDULES from
-    counting as the loop itself waiting — nested `while`/`for` loops in the SAME function are
-    still scanned, since a wait one loop down is still this frame waiting.
+    `asyncio.sleep`, a bare `sleep(...)`). Overriding the nested function/lambda visitors as
+    no-ops (rather than calling `generic_visit`) is what stops a wait inside a callback the loop
+    merely SCHEDULES from counting as the loop itself waiting — nested `while`/`for` loops in the
+    SAME function are still scanned, since a wait one loop down is still this frame waiting.
 
     D (rules.md CA-17 Tripwire): the previous shape asked whether the loop had a `break` reachable
     at its own level and exempted it — that let a daemon that breaks on a stop flag through. A
@@ -1245,6 +1328,118 @@ def check_ca_22(ctx: Ctx) -> list[Finding]:
 
 
 # =====================================================================================
+# CA-23 placement-manifest
+# =====================================================================================
+
+
+def glob_regex(glob: str) -> re.Pattern[str]:
+    """Placement glob -> anchored regex (use with `fullmatch`). `**/` = zero or more whole
+    directories, a trailing/bare `**` = anything, `*` = any run of non-`/` chars, `?` = one
+    non-`/` char; everything else literal. Same semantics in every kit."""
+    out: list[str] = []
+    i = 0
+    while i < len(glob):
+        if glob.startswith("**/", i):
+            out.append("(?:[^/]+/)*")
+            i += 3
+        elif glob.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif glob[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif glob[i] == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(glob[i]))
+            i += 1
+    return re.compile("".join(out))
+
+
+def _public_type_names(tree: ast.Module) -> list[tuple[str, int]]:
+    type_alias = getattr(ast, "TypeAlias", None)
+    names = []
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            names.append((node.name, node.lineno))
+        elif type_alias is not None and isinstance(node, type_alias):
+            names.append((node.name.id, node.lineno))
+    return [(n, line) for n, line in names if not n.startswith("_")]
+
+
+def check_ca_23(ctx: Ctx) -> list[Finding] | None:
+    """Closed-world placement manifest (rules.md CA-23): (a) every hand-written file matches a
+    row, (b) public top-level type names fullmatch the row's `class_names`, (c) no type anywhere
+    ends in a banned suffix, (d) every row still matches a file. None (N/A) when not adopted."""
+    placements = ctx.config.placements
+    if not placements:
+        return None
+    compiled = [(p, glob_regex(p["glob"])) for p in placements]
+    banned = tuple(ctx.config.banned_type_suffixes)
+    matched_globs: set[str] = set()
+    findings: list[Finding] = []
+
+    def finding(path: str, line: int, what: str, fix: str, symbol: str) -> Finding:
+        return Finding("CA-23", "placement-manifest", path, line, what, fix, symbol=symbol)
+
+    for path in ctx.py_files():
+        rel = ctx.relpath(path)
+        row = next((p for p, rx in compiled if rx.fullmatch(rel)), None)
+        tree = ctx.tree(path)
+        if row is None:
+            findings.append(
+                finding(
+                    rel,
+                    1,
+                    f"`{rel}` matches no placement row",
+                    "find its row in docs/architecture.md 'Where does new code go'; none fits -> STOP "
+                    "and ask. Never park it at a root or widen a row (RP-7)",
+                    path.stem,
+                )
+            )
+        else:
+            matched_globs.add(row["glob"])
+            pattern = row.get("class_names")
+            if pattern is not None:
+                for name, line in _public_type_names(tree):
+                    if not re.fullmatch(pattern, name):
+                        findings.append(
+                            finding(
+                                rel,
+                                line,
+                                f"`{name}` does not match /{pattern}/ ({row['role']}, row `{row['glob']}`)",
+                                "rename it for its role, or move it to the directory that role lives in",
+                                name,
+                            )
+                        )
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef) and banned and node.name.lstrip("_").endswith(banned):
+                findings.append(
+                    finding(
+                        rel,
+                        node.lineno,
+                        f"`{node.name}` ends in a banned suffix ({', '.join(banned)})",
+                        "a loop that fires a use case is a <Thing>Timer/<Thing>Consumer in "
+                        "interfaces/<trigger>/; a DB/SDK client is a <Tech>Provider (CA-17)",
+                        node.name,
+                    )
+                )
+    for p in placements:
+        if p["glob"] not in matched_globs:
+            findings.append(
+                finding(
+                    p["glob"],
+                    0,
+                    f"placement row `{p['glob']}` ({p['role']}) matches no file",
+                    "delete the row, or fix its glob if the files moved (RP-7)",
+                    "dead-row",
+                )
+            )
+    return findings
+
+
+# =====================================================================================
 # RP-1: ring registry meta-checks
 # =====================================================================================
 
@@ -1331,6 +1526,7 @@ MECHANICAL_CHECKS = {
     "CA-18": check_ca_18,  # returns None (n/a) when not adopted
     "CA-21": check_ca_21,
     "CA-22": check_ca_22,
+    "CA-23": check_ca_23,  # returns None (n/a) when Config.placements is empty
 }
 
 SEVERITY = {
@@ -1356,6 +1552,7 @@ SEVERITY = {
     "CA-20": "S3",  # review-only (rules.md); no mechanical check, kept here for report ranking
     "CA-21": "S1",
     "CA-22": "S1",
+    "CA-23": "S3",
     "RP-1": "S1",
     "RP-3": "S1",
     "RP-4": "S1",
@@ -1652,13 +1849,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--write-baseline", action="store_true")
     args = parser.parse_args(argv)
 
-    config = Config()
+    repo_root = args.root.resolve()
+    config = project_config() if repo_root == OWN_PROJECT_ROOT else Config()
     if args.config:
         overrides = json.loads(args.config.read_text(encoding="utf-8"))
         for key, value in overrides.items():
             setattr(config, key, value)
 
-    repo_root = args.root.resolve()
     ctx = Ctx(repo_root, config)
 
     if not _has_any_ring(ctx):

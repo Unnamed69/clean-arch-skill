@@ -25,12 +25,16 @@ import {
   checkRp5WiringModule,
   createCtx,
   defaultConfig,
+  globToRegExp,
   hasAnyRing,
   loadTypeScript,
   MECHANICAL_CHECKS,
+  projectConfig,
+  SEVERITY,
   smellScan,
   type Config,
   type Finding,
+  type Placement,
 } from "../../templates/typescript/tests/architecture/arch-checks.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -119,7 +123,7 @@ it("the clean fixture yields nothing", () => {
 
 it("the template itself yields nothing", () => {
   const templateRoot = path.join(SKILL_ROOT, "templates", "typescript");
-  const findings = runAll(templateRoot);
+  const findings = runAll(templateRoot, projectConfig());
   expect(findings, JSON.stringify(findings.map((f) => [f.ruleId, f.path, f.line, f.what]))).toEqual([]);
 });
 
@@ -263,5 +267,105 @@ describe("everywhere-allowed libraries", () => {
   it("a restricted sibling library (pg) is still flagged by CA-02/CA-03/CA-07", () => {
     const found = runAll(path.join(FIXTURES, "everywhere_allow_restricted"));
     expect(ruleIds(found)).toEqual(new Set(["CA-02", "CA-03", "CA-07"]));
+  });
+});
+
+// ---- CA-23 placement-manifest: the fixtures share clean_ok's tree and this table ----
+
+const CA23_PLACEMENTS: Placement[] = [
+  { glob: "src/bootstrap/container-builder.ts", role: "composition root", classNames: "ContainerBuilder" },
+  { glob: "src/utils/*.ts", role: "utils", classNames: null },
+  { glob: "src/domain/*.ts", role: "entity", classNames: "[A-Z][A-Za-z0-9]*" },
+  { glob: "src/use-cases/ports/*-port.ts", role: "port", classNames: "[A-Z][A-Za-z0-9]*(Port|Record)" },
+  { glob: "src/use-cases/*.ts", role: "interactor", classNames: "[A-Z][A-Za-z0-9]*" },
+  { glob: "src/interfaces/*.ts", role: "handler", classNames: "[A-Z][A-Za-z0-9]*Handler" },
+  { glob: "src/infrastructure/providers/*.ts", role: "provider", classNames: "[A-Z][A-Za-z0-9]*Adapter" },
+  { glob: "src/infrastructure/repositories/*-repository.ts", role: "repository", classNames: "[A-Z][A-Za-z0-9]*Repository" },
+];
+
+function ca23Config(placements: Placement[] = CA23_PLACEMENTS): Config {
+  return { ...defaultConfig(), placements };
+}
+
+function ca23Shape(found: Finding[]): Array<[string, string, string]> {
+  return found.map((f) => [f.ruleId, f.path, f.fix]);
+}
+
+describe("CA-23 placement-manifest", () => {
+  it("globs: * stays in one segment, ** spans any depth", () => {
+    expect(globToRegExp("src/a/*.ts").test("src/a/x.ts")).toBe(true);
+    expect(globToRegExp("src/a/*.ts").test("src/a/b/x.ts")).toBe(false);
+    expect(globToRegExp("src/**/*.ts").test("src/x.ts")).toBe(true);
+    expect(globToRegExp("src/**/*.ts").test("src/a/b/x.ts")).toBe(true);
+    expect(globToRegExp("src/a.ts").test("src/aXts")).toBe(false);
+  });
+
+  it("the template CLI on its own root uses projectConfig (CA-23 adopted, green)", () => {
+    const result = runCli("--root", path.join(SKILL_ROOT, "templates", "typescript"));
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).not.toContain("CA-23");
+  });
+
+  it("the clean tree with a table covering it yields nothing", () => {
+    expect(runAll(path.join(FIXTURES, "clean_ok"), ca23Config())).toEqual([]);
+  });
+
+  it("the kit default is not adopted: null, and a foreign-repo CLI audit prints N/A", () => {
+    expect(defaultConfig().placements).toEqual([]);
+    const ctx = createCtx(TS_MODULE, path.join(FIXTURES, "clean_ok"), defaultConfig());
+    expect(MECHANICAL_CHECKS["CA-23"]?.(ctx)).toBeNull();
+    const result = runCli("--root", path.join(FIXTURES, "clean_ok"));
+    expect(result.stdout).toContain("N/A   CA-23  not adopted by this project");
+  });
+
+  it("(a) a file no placement matches", () => {
+    const found = runAll(path.join(FIXTURES, "ca23_unplaced_file"), ca23Config());
+    expect(ca23Shape(found)).toEqual([
+      [
+        "CA-23",
+        "src/use-cases/ports/sweep/cursor.ts",
+        "no placement matches — find the row in the project's placement table; if none fits, STOP and ask. Never add a broad pattern to make this pass",
+      ],
+    ]);
+  });
+
+  it("(a) generated dirs are skipped", () => {
+    const config = { ...ca23Config(), generatedDirs: ["use-cases/ports/sweep"] };
+    expect(runAll(path.join(FIXTURES, "ca23_unplaced_file"), config)).toEqual([]);
+  });
+
+  it("(b) an exported type whose name does not fit its placement; unexported names unchecked", () => {
+    const found = runAll(path.join(FIXTURES, "ca23_misnamed_type"), ca23Config());
+    expect(ca23Shape(found)).toEqual([
+      ["CA-23", "src/infrastructure/repositories/cursor-repository.ts", "rename it or move it to the directory its role belongs in"],
+    ]);
+    expect(found[0]?.symbol).toBe("CursorStore");
+  });
+
+  it("first match wins: a broad row above the tight one hides (b) — which is why broad rows are banned", () => {
+    const broadFirst = [{ glob: "src/**/*.ts", role: "anything", classNames: null }, ...CA23_PLACEMENTS];
+    const found = runAll(path.join(FIXTURES, "ca23_misnamed_type"), ca23Config(broadFirst));
+    // only the now-dead tight rows remain
+    expect(new Set(found.map((f) => f.fix))).toEqual(new Set(["delete the dead placement"]));
+  });
+
+  it("(c) a top-level type with a banned suffix, exported or not", () => {
+    const found = runAll(path.join(FIXTURES, "ca23_banned_suffix"), ca23Config());
+    expect(ca23Shape(found)).toEqual([
+      ["CA-23", "src/interfaces/sweep-handler.ts", "a loop that fires a use case is a *Timer/*Consumer in interfaces/<trigger>/"],
+    ]);
+    expect(found[0]?.symbol).toBe("SweepScheduler");
+  });
+
+  it("(d) a placement matching no file", () => {
+    const dead = { glob: "src/interfaces/scheduling/*-timer.ts", role: "timer", classNames: "[A-Z][A-Za-z0-9]*Timer" };
+    const found = runAll(path.join(FIXTURES, "clean_ok"), ca23Config([...CA23_PLACEMENTS, dead]));
+    expect(ca23Shape(found)).toEqual([["CA-23", "src/interfaces/scheduling/*-timer.ts", "delete the dead placement"]]);
+  });
+
+  it("CA-23 is S3 and reports under the placement-manifest slug", () => {
+    const found = runAll(path.join(FIXTURES, "ca23_unplaced_file"), ca23Config());
+    expect(found.every((f) => f.name === "placement-manifest")).toBe(true);
+    expect(SEVERITY["CA-23"]).toBe("S3");
   });
 });

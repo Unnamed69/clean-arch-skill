@@ -8,7 +8,7 @@ import "path/filepath"
 // itself calls it review-only ("no cheap mechanical proof of enterprise vs application"; audit by
 // listing domain/ classes with their consumers) — see lang/go.md §Checks. CA-18 stays in the map
 // but returns nil (n/a, never FAIL) unless Config.QueriesDir is set, same convention as the
-// Python/TS kits.
+// Python/TS kits; CA-23 likewise returns nil unless Config.Placements is set.
 var MechanicalChecks = map[string]func(*Ctx) []Finding{
 	"CA-01": CheckCA01,
 	"CA-02": CheckCA02,
@@ -30,6 +30,7 @@ var MechanicalChecks = map[string]func(*Ctx) []Finding{
 	"CA-18": CheckCA18,
 	"CA-21": CheckCA21,
 	"CA-22": CheckCA22,
+	"CA-23": CheckCA23,
 }
 
 // RunMechanicalChecks runs every check in MechanicalChecks and returns rule id -> findings (nil
@@ -52,6 +53,9 @@ func RunAll(c *Ctx, cfg Config) (findings []Finding, naRules []string) {
 	byRule := RunMechanicalChecks(c)
 	if cfg.QueriesDir == "" {
 		naRules = append(naRules, "CA-18")
+	}
+	if len(cfg.Placements) == 0 {
+		naRules = append(naRules, "CA-23")
 	}
 	var all []Finding
 	for _, fs := range byRule {

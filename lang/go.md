@@ -46,9 +46,9 @@ and every fixture in `selftest/go/` use `func (b *ContainerBuilder) Wire() *Cont
 this reason; a from-scratch mutation-check fixture that used a package-level `Wire()` produced a
 spurious CA-06 finding on its own boilerplate during Part B's gate run, before this was caught.
 
-## Registration points (RP-1…RP-6) — where they live in this repo
+## Registration points (RP-1…RP-7) — where they live in this repo
 
-All six live in ONE place: `DefaultConfig()` in `tools/archcheck/checks/config.go`.
+RP-1…RP-6 live in ONE place: `DefaultConfig()` in `tools/archcheck/checks/config.go`.
 
 | Id | Config field(s) |
 |---|---|
@@ -58,6 +58,10 @@ All six live in ONE place: `DefaultConfig()` in `tools/archcheck/checks/config.g
 | RP-4 | `Config.BaselineFile` |
 | RP-5 | `Config.WiringModule` |
 | RP-6 | `Config.GeneratedDirs` |
+| RP-7 | `Placements` in `archcheck.json` at the repo root, loaded by `ProjectConfig()` (CA-23; kit default empty = not adopted) |
+
+Exception: CA-23's `Placements` table lives in `archcheck.json` at the repo root (auto-loaded by
+`checks.ProjectConfig`; see CA-23 Go form), not in `DefaultConfig()`.
 
 A project whose layout differs from the template does not edit `archcheck`'s source — it passes
 `--config path/to/overrides.json` (JSON matching `Config`'s field names) to the vendored copy, or
@@ -111,6 +115,7 @@ prefix-with-slash-boundary is the one matching rule needed).
 | CA-20 domain-holds-enterprise-knowledge | review — list domain classes with their consumers | (no check function) |
 | CA-21 adapters-take-data-not-policy | `CheckCA21` (Go form below) | `go test ./... -run 'TestArchitecture/CA-21'` |
 | CA-22 infrastructure-holds-only-adapters | `CheckCA22` (Go form below) | `go test ./... -run 'TestArchitecture/CA-22'` |
+| CA-23 placement-manifest | `CheckCA23` (Go form below) — returns `nil` (N/A, never FAIL) unless `Config.Placements` is set; kit default empty, the template's `archcheck.json` fills it, so `init` starts adopted | `go test ./... -run 'TestArchitecture/CA-23'` |
 
 Everything else in `rules.md` for each rule (the "why", the smell, the full fix) is prose; the
 table above is the mechanical half only.
@@ -315,6 +320,39 @@ file (line 1). Fix: move it — lifecycle/SDK → `providers/`, implements a por
 there, one explicitly to dodge "providers may not import repositories"; the fix was a provider
 depending on its own narrow interface that the repository satisfies structurally.
 
+## CA-23 Go form
+
+Config: `Config.Placements []Placement{Glob, Role, TypeNames}` (JSON `placements` /
+`glob`, `role`, `type_names`) and `Config.BannedTypeSuffixes` (JSON `banned_type_suffixes`,
+default `["Driver", "Scheduler"]`). `Glob` is relative to `Config.SrcRoot` (like every other
+kit path except `WiringModule`/`CmdDir`/`BaselineFile`) — write `domain/*.go`, not `internal/domain/*.go`; `*`/`?`/`[..]` never
+cross `/` (stdlib `path.Match` per segment), a whole `**` segment spans zero or more directories
+(`checks.GlobMatch`). `TypeNames` is an RE2 regex anchored as a fullmatch; empty = names
+unchecked. Scope: every file of `Ctx.Files()` under `SrcRoot` (generated dirs and `_test.go`
+already out at load; `IgnoredTopDirs` such as `testsupport` are IN — they are hand-written too).
+Each file takes the FIRST placement whose glob matches, so order rows most-specific first.
+
+| Sub-check | Fires on | Fix |
+|---|---|---|
+| (a) | a file matching no placement | no placement matches — find the row in the project's placement table; if none fits, STOP and ask. Never add a broad pattern to make this pass |
+| (b) | an exported top-level `type` whose name does not fullmatch its placement's `TypeNames` | rename it or move it to the directory its role belongs in |
+| (c) | any top-level `type` (exported or not) ending in a `BannedTypeSuffixes` entry | a loop that fires a use case is a `*Timer`/`*Consumer` in `interfaces/<trigger>/` |
+| (d) | a placement matching no file | delete the dead placement |
+
+Where the table lives: `DefaultConfig().Placements` is EMPTY, so auditing a foreign repo
+(`--root X`, no `archcheck.json` there) reports `N/A CA-23 not adopted`. The template ships
+`archcheck.json` at its root with its table; `checks.ProjectConfig(root)` = `DefaultConfig()`
+overlaid with `<root>/archcheck.json` when present. The CLI uses it whenever `--config` is not
+given (`--config` replaces the auto-load, overlaying `DefaultConfig()` alone), and the template's
+`TestArchitecture` uses it too, so `init` starts adopted and green. The template table: one row
+per directory (`usecases/dto/*.go` → `…(Request|Response)`, `infrastructure/providers/*/*.go` →
+`…(Provider|Row)`, `infrastructure/repositories/*/*.go` → `…Repository`,
+`interfaces/http/handlers/*.go` → `…(Handler|Request|Response)`, `testsupport/*.go` → `Fake…`),
+explicit filenames at ring roots (`infrastructure/settings.go`, `bootstrap/{container,wire,server}.go`),
+no catch-all. A new directory is a new row, added deliberately. D: chat-v2 landed misplaced and
+misnamed types with every gate green, because import contracts only police the folders they name
+and nothing checked names; a closed-world manifest was the fix.
+
 ## Unlayered / smell-scan mode
 
 `Ctx.HasAnyRing()` decides layered vs. smell-scan (`SKILL.md` §audit), with the SAME fix Part A
@@ -415,6 +453,8 @@ jobs:
 ```sh
 go run ./tools/archcheck --root <repo-root> [--config <json>] [--format text|json] [--write-baseline]
 ```
+
+Without `--config`, `<repo-root>/archcheck.json` is overlaid on `DefaultConfig()` when present.
 
 Exit code 1 on any FAIL/finding (matches `SKILL.md` Mode: audit report shape — FAIL/REVIEW, ranked
 S1→S4). Read-only; never writes except `--write-baseline`.

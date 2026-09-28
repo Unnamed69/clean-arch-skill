@@ -10,7 +10,7 @@ Python, TypeScript and Go.
 | `refactor` | turning a vibe-coded repo into that shape | a step-by-step playbook: freeze behaviour first, a shrink-only list of existing violations so tests stay green on day 1, one commit per step |
 | `audit` | checking any repo, layered or not | findings as `FAIL` / `REVIEW`, each with rule id, `file:line` and a suggested fix; repos with no layers get a smell scan instead |
 
-The 22 rules (`CA-01`…`CA-22`) are in `references/rules.md`. Each comes from a real incident in the
+The 23 rules (`CA-01`…`CA-23`) are in `references/rules.md`. Each comes from a real incident in the
 refactor that produced this skill.
 
 ---
@@ -149,17 +149,19 @@ node    $S/templates/typescript/tests/architecture/arch-checks.ts --root path/to
 
 - Flags: `--format json` for machine-readable output; `--config <file.json>` when a repo's layout or allowed libraries differ from the defaults (see `lang/<lang>.md`); `--write-baseline` to start a refactor.
 - Generated code under `infrastructure/` (sqlc, protobuf, …) must be declared in `generated_dirs`, or CA-22 flags it as a loose module: e.g. `{"generated_dirs": ["infrastructure/sqlc"]}`.
+- CA-23 (placement manifest) reports `N/A` until a repo declares `placements` in its config. The Python template ships its own manifest, and it applies when `--root` is that project itself.
 - Exit code 1 means at least one `FAIL`.
 - After `init`, the same checks run inside the project's normal test suite.
 
 ### Hooks and CI
 
-Checks run in the test suite by default. A pre-commit hook, a CI job or an agent hook is **opt-in**:
+Checks run in the test suite by default. A pre-commit hook, a CI job or an agent stop-gate (a Claude
+Code `Stop`/`SubagentStop` hook that won't let the agent finish while the checks are red) is **opt-in**:
 the skill shows a warning first (what gets installed, what it runs, how long it takes, how to bypass
 or uninstall), asks you, and records the decision in `docs/architecture.md`.
 
-Adding a component inside an existing layer needs **no** config change. Only six things require a
-config edit (a new layer, a new allowed library, a documented exception, and so on). They are
+Adding a component inside an existing layer needs **no** config change, as long as an existing placement row fits it. Only seven things require a
+config edit (a new layer, a new allowed library, a documented exception, a new kind of file, and so on). They are
 listed in `references/enforcement-and-hooks.md`, and forgetting one fails loudly with the file to
 edit.
 
@@ -194,12 +196,13 @@ rm -rf <clone dir>                                           # the clone
 
 ```
 SKILL.md                     entry point: the three modes and their steps
-references/rules.md          the rules CA-01…CA-22 (the only place each rule is defined)
+references/rules.md          the rules CA-01…CA-23 (the only place each rule is defined)
 references/refactor-playbook.md
-references/enforcement-and-hooks.md   registration points RP-1…RP-6, hook install protocol
+references/enforcement-and-hooks.md   registration points RP-1…RP-7, hook + agent stop-gate install protocol
 references/project-docs.md   templates the skill writes into a project
 lang/{python,typescript,go}.md        per language: folders, idioms, checks, commands
 templates/{python,typescript,go}/     what `init` copies (each includes its checks module)
+templates/hooks/             language-agnostic agent stop-gate script + settings.json snippet
 selftest/{python,typescript,go}/      the skill's own tests; never copied into projects
 install.sh                   links the clone into each agent's skills folder
 ```

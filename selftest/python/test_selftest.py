@@ -321,3 +321,143 @@ def test_pydantic_settings_is_still_restricted(tmp_path: Path) -> None:
 @pytest.mark.parametrize("module", ["typing_extensions", "attrs", "attr"])
 def test_every_default_everywhere_lib_is_allowed_in_every_ring(tmp_path: Path, module: str) -> None:
     assert run_all(_clean_tree_importing(tmp_path, module)) == []
+
+
+# ---- CA-23 placement-manifest (config-driven over a copy of clean_ok) ----
+
+from arch_checks import NO_CLASSES, NOT_AN_ADAPTER, glob_regex, project_config  # noqa: E402
+
+CLEAN_OK_PLACEMENTS = [
+    {"glob": "app/utils/*.py", "role": "helpers", "class_names": NO_CLASSES},
+    {"glob": "app/domain/*.py", "role": "entities", "class_names": NOT_AN_ADAPTER},
+    {"glob": "app/use_cases/ports/*_port.py", "role": "ports", "class_names": r"\w+Port"},
+    {"glob": "app/use_cases/*.py", "role": "interactors + policies", "class_names": NOT_AN_ADAPTER},
+    {"glob": "app/interfaces/*.py", "role": "handlers", "class_names": r"\w*Handler"},
+    {
+        "glob": "app/infrastructure/providers/*_provider.py",
+        "role": "providers",
+        "class_names": r"\w+(Provider|Adapter)",
+    },
+    {
+        "glob": "app/infrastructure/repositories/*_repository.py",
+        "role": "repositories",
+        "class_names": r"\w+Repository",
+    },
+    {"glob": "app/bootstrap/container_builder.py", "role": "wiring", "class_names": r"ContainerBuilder"},
+]
+
+
+def _ca23_tree(tmp_path: Path) -> Path:
+    import shutil
+
+    root = tmp_path / "repo"
+    shutil.copytree(FIXTURES / "clean_ok", root)
+    return root
+
+
+def _ca23(root: Path, placements: list[dict] | None = None, **overrides) -> list[Finding]:
+    config = Config(placements=CLEAN_OK_PLACEMENTS if placements is None else placements, **overrides)
+    return run_all(root, config)
+
+
+def _ca23_view(found: list[Finding]) -> list[tuple[str, str, int]]:
+    return [(f.rule_id, f.path.split("repo/", 1)[-1], f.line) for f in found]
+
+
+def test_ca23_not_adopted_is_na() -> None:
+    ctx = Ctx(FIXTURES / "clean_ok", Config())
+    assert MECHANICAL_CHECKS["CA-23"](ctx) is None
+    result = _run_cli("--root", str(FIXTURES / "clean_ok"))
+    assert "N/A   CA-23" in result.stdout
+
+
+def test_ca23_full_manifest_is_green(tmp_path: Path) -> None:
+    assert _ca23(_ca23_tree(tmp_path)) == []
+
+
+def test_ca23_a_unmatched_file(tmp_path: Path) -> None:
+    root = _ca23_tree(tmp_path)
+    (root / "app" / "bootstrap" / "boot_helpers.py").write_text(
+        "class BootHelpers:\n    def __init__(self) -> None:\n        self.x = 1\n"
+    )
+    found = _ca23(root)
+    assert [(r, p) for r, p, _ in _ca23_view(found)] == [("CA-23", "app/bootstrap/boot_helpers.py")]
+    assert "matches no placement row" in found[0].what
+
+
+def test_ca23_b_class_name_does_not_match_its_row(tmp_path: Path) -> None:
+    root = _ca23_tree(tmp_path)
+    (root / "app" / "infrastructure" / "repositories" / "greeting_repository.py").write_text(
+        "class GreetingStoreImpl:\n    def __init__(self) -> None:\n        self.x = 1\n"
+        "\n\nclass _PrivateHelper:\n    def __init__(self) -> None:\n        self.y = 2\n"
+    )
+    found = _ca23(root)
+    assert _ca23_view(found) == [("CA-23", "app/infrastructure/repositories/greeting_repository.py", 1)]
+    assert "GreetingStoreImpl" in found[0].what  # the private class is not name-policed
+
+
+def test_ca23_c_banned_suffix_anywhere(tmp_path: Path) -> None:
+    root = _ca23_tree(tmp_path)
+    (root / "app" / "use_cases" / "sweep.py").write_text(
+        "class SweepScheduler:\n    def __init__(self) -> None:\n        self.x = 1\n"
+        "\n\nclass _SweepDriver:\n    def __init__(self) -> None:\n        self.y = 2\n"
+    )
+    found = _ca23(root)
+    assert _ca23_view(found) == [
+        ("CA-23", "app/use_cases/sweep.py", 1),
+        ("CA-23", "app/use_cases/sweep.py", 6),
+    ]
+    assert all("banned suffix" in f.what for f in found)
+    # the suffix list is config: emptied, the same tree is green
+    assert _ca23(root, banned_type_suffixes=[]) == []
+
+
+def test_ca23_d_dead_row(tmp_path: Path) -> None:
+    root = _ca23_tree(tmp_path)
+    dead = {"glob": "app/use_cases/errors.py", "role": "application errors", "class_names": r"\w+Error"}
+    found = _ca23(root, [dead, *CLEAN_OK_PLACEMENTS])
+    assert [(f.rule_id, f.path, f.symbol) for f in found] == [("CA-23", "app/use_cases/errors.py", "dead-row")]
+
+
+def test_ca23_first_match_wins(tmp_path: Path) -> None:
+    """A broad row listed BEFORE a specific one shadows it: the specific row goes dead."""
+    root = _ca23_tree(tmp_path)
+    broad_first = [
+        {"glob": "app/use_cases/**/*.py", "role": "anything in use cases", "class_names": None},
+        *CLEAN_OK_PLACEMENTS,
+    ]
+    dead = {f.path for f in _ca23(root, broad_first) if f.symbol == "dead-row"}
+    assert dead == {"app/use_cases/ports/*_port.py", "app/use_cases/*.py"}
+
+
+def test_ca23_skips_generated_dirs(tmp_path: Path) -> None:
+    root = _ca23_tree(tmp_path)
+    gen = root / "app" / "infrastructure" / "sqlc"
+    gen.mkdir()
+    (gen / "queries.py").write_text("class QueriesDriver:\n    pass\n\n\ndef q() -> None:\n    return None\n")
+    assert _ca23(root, generated_dirs=["infrastructure/sqlc"]) == []
+
+
+@pytest.mark.parametrize(
+    "glob,path,expected",
+    [
+        ("app/*.py", "app/main.py", True),
+        ("app/*.py", "app/utils/text.py", False),  # `*` never crosses `/`
+        ("app/**/__init__.py", "app/__init__.py", True),  # `**/` matches zero dirs
+        ("app/**/__init__.py", "app/a/b/__init__.py", True),
+        ("app/infrastructure/providers/*/*_provider.py", "app/infrastructure/providers/pg/pg_provider.py", True),
+        ("app/infrastructure/providers/*/*_provider.py", "app/infrastructure/providers/pg_provider.py", False),
+        ("app/use_cases/?.py", "app/use_cases/a.py", True),
+        ("app/use_cases/a.py", "app/use_cases/aXpy", False),  # `.` is literal
+    ],
+)
+def test_ca23_glob_semantics(glob: str, path: str, expected: bool) -> None:
+    assert bool(glob_regex(glob).fullmatch(path)) is expected
+
+
+def test_ca23_template_ships_adopted_and_green() -> None:
+    template_root = REPO_ROOT / "templates" / "python"
+    ctx = Ctx(template_root, project_config())
+    assert ctx.config.placements, "the template must ship a filled PROJECT_PLACEMENTS"
+    assert MECHANICAL_CHECKS["CA-23"](ctx) == []
+    assert run_all(template_root, project_config()) == []

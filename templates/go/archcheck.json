@@ -1,0 +1,17 @@
+{
+  "placements": [
+    {"glob": "utils/*.go", "role": "pure helpers", "type_names": ""},
+    {"glob": "domain/entities/*.go", "role": "entity", "type_names": ""},
+    {"glob": "usecases/dto/*.go", "role": "use-case DTO", "type_names": "[A-Z][A-Za-z0-9]*(Request|Response)"},
+    {"glob": "usecases/ports/*.go", "role": "port + its value types", "type_names": ""},
+    {"glob": "usecases/*/*.go", "role": "interactor / policy", "type_names": ""},
+    {"glob": "interfaces/http/handlers/*.go", "role": "HTTP handler", "type_names": "([A-Z][A-Za-z0-9]*)?(Handler|Request|Response)"},
+    {"glob": "infrastructure/providers/*/*.go", "role": "provider", "type_names": "([A-Z][A-Za-z0-9]*)?(Provider|Row)"},
+    {"glob": "infrastructure/repositories/*/*.go", "role": "repository", "type_names": "[A-Z][A-Za-z0-9]*Repository"},
+    {"glob": "infrastructure/settings.go", "role": "settings module", "type_names": "Settings"},
+    {"glob": "bootstrap/container.go", "role": "container", "type_names": "Container|Lifecycle"},
+    {"glob": "bootstrap/wire.go", "role": "wiring module", "type_names": "ContainerBuilder"},
+    {"glob": "bootstrap/server.go", "role": "server lifecycle", "type_names": "Server"},
+    {"glob": "testsupport/*.go", "role": "test fake", "type_names": "Fake[A-Z][A-Za-z0-9]*"}
+  ]
+}

@@ -33,6 +33,15 @@ type ArchException struct {
 	Owner  string
 }
 
+// Placement is one CA-23 placement-manifest row: a glob (relative to Config.SrcRoot; `*` never
+// crosses `/`, a whole `**` segment spans any depth), the role files there play, and a regex the
+// name of every exported top-level type there must fullmatch (empty = names unchecked).
+type Placement struct {
+	Glob      string `json:"glob"`
+	Role      string `json:"role"`
+	TypeNames string `json:"type_names"`
+}
+
 // Config is the ENTIRE set of registration points (RP-1..RP-6) for the Go kit. A project whose
 // layout differs from the template does not edit archcheck's source — it passes
 // `--config path/to/overrides.json` with the same key names (see lang/go.md §Registration
@@ -118,6 +127,12 @@ type Config struct {
 	// same convention as the Python/TS kits).
 	QueriesDir        string `json:"queries_dir"`
 	SQLKeywordPattern string `json:"sql_keyword_pattern"`
+
+	// CA-23: the closed-world placement manifest — every hand-written file under SrcRoot matches
+	// exactly one row, first match wins (empty => N/A, never FAIL, same convention as CA-18).
+	// BannedTypeSuffixes applies to every top-level type, exported or not.
+	Placements         []Placement `json:"placements"`
+	BannedTypeSuffixes []string    `json:"banned_type_suffixes"`
 }
 
 // DefaultConfig is the template project's own configuration — every path below is exactly where
@@ -172,6 +187,11 @@ func DefaultConfig() Config {
 
 		QueriesDir:        "",
 		SQLKeywordPattern: `^\s*(SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM|WITH|CREATE\s+TABLE|ALTER\s+TABLE|DROP\s+TABLE)\b`,
+
+		// CA-23 N/A by default: a foreign-repo audit must not flood. The template's own table
+		// lives in its ProjectConfigFile (see ProjectConfig).
+		Placements:         nil,
+		BannedTypeSuffixes: []string{"Driver", "Scheduler"},
 	}
 }
 
@@ -183,6 +203,6 @@ var Severity = map[string]string{
 	"CA-06": "S3", "CA-07": "S1", "CA-08": "S2", "CA-09": "S1", "CA-10": "S2",
 	"CA-11": "S2", "CA-12": "S2", "CA-13": "S2", "CA-14": "S2", "CA-15": "S1",
 	"CA-16": "S1", "CA-17": "S3", "CA-18": "S4", "CA-19": "S4",
-	"CA-20": "S3", "CA-21": "S1", "CA-22": "S1",
+	"CA-20": "S3", "CA-21": "S1", "CA-22": "S1", "CA-23": "S3",
 	"RP-1": "S1", "RP-3": "S1", "RP-4": "S1", "RP-5": "S1",
 }

@@ -11,7 +11,9 @@ review AFTER the refactor was declared done — this rulebook exists so they lan
 marks the chat-v2 `domain/rules` dissolution (commit `5b52b9a1`): CA-20, CA-21, the CA-17 tripwire
 correction and the move-aware hygiene bullets come from it. `R12` marks the chat-v2
 infrastructure-root cleanup (commit `d696e3c3`): CA-22 and the CA-17 relocation of triggers to
-`interfaces/` come from it.
+`interfaces/` come from it. `R13` marks the chat-v2 placement manifest + agent stop-gate (commit
+`644beac3`): CA-23, the agent stop-gate (`references/enforcement-and-hooks.md`), the agent rules
+file (`references/project-docs.md`) and the design-first packet list come from it.
 
 ## Layer map (rings)
 
@@ -48,7 +50,7 @@ Directory names are the contract: every check discovers code by ring directory
 |---|---|---|
 | S1 structural | wrong dependency direction or hidden wiring; spreads with every copy | CA-01 CA-02 CA-07 CA-09 CA-15 CA-16 CA-21 CA-22 |
 | S2 silent-corruption | turns a mis-wire into a wrong value instead of a crash | CA-10 CA-11 CA-12 CA-13 CA-14 |
-| S3 shape | makes code untestable or unreviewable, no wrong value yet | CA-03 CA-04 CA-05 CA-06 CA-08 CA-17 CA-20 |
+| S3 shape | makes code untestable or unreviewable, no wrong value yet | CA-03 CA-04 CA-05 CA-06 CA-08 CA-17 CA-20 CA-23 |
 | S4 recommended | adopt when the project has the trigger (SQL, test-support helpers) | CA-18 CA-19 |
 
 ## Provenance table
@@ -77,6 +79,7 @@ Directory names are the contract: every check discovers code by ring directory
 | CA-20 | domain-holds-enterprise-knowledge | **D** | review (CA-02 catches its loudest symptom) |
 | CA-21 | adapters-take-data-not-policy | **D** | import-contract |
 | CA-22 | infrastructure-holds-only-adapters | **R12** | directory scan |
+| CA-23 | placement-manifest | **R13** | directory + AST scan (N/A until adopted) |
 
 ---
 
@@ -277,6 +280,15 @@ Directory names are the contract: every check discovers code by ring directory
 - **Fix:** owns a lifecycle or wraps an SDK → `providers/`; implements a port over a provider → `repositories/`; triggers a use case → `interfaces/<trigger>/` (CA-17); a provider needing a repository's capability → a narrow Protocol owned by the provider, satisfied structurally by the repository, wired in bootstrap — never an import of the repository; generated code → register the generated dir (RP-6).
 - **Tripwire:** directory scan — every hand-written source file under `infrastructure/` matches `providers/**`, `repositories/**`, a generated dir, the settings module or the package init.
 - **Scope:** `infrastructure/`.
+
+## CA-23 placement-manifest
+
+- **Rule:** every hand-written source file matches exactly one declared placement (glob → role → type-name pattern). First match wins, so specific rows come first. No catch-all globs: files at a package root are listed by name. Each row's pattern must fullmatch every public top-level type in its files. No type anywhere ends in a banned suffix (default `Driver`, `Scheduler`). Every row still matches at least one file.
+- **Why:** R13. Import contracts only police the folders they name, and nothing checked names. So misplaced or misnamed classes landed in chat-v2 with every gate green: `RetrievalLogWriter` at the infrastructure root (CA-22), `IndexScheduler` inside `index_sweep_coordinator.py`, and a `PeriodicSweepDriver` timer (CA-17). Each surfaced only in a later review. With a closed-world manifest, a new KIND of file fails until someone adds a row, and adding a row is visible in review.
+- **Smell:** a file whose directory says one role and whose class name says another; a class name ending in `Driver`/`Scheduler`; a new file at a package root; a row made broad (`app/**/*.py`, `app/*.py`, `class_names: null`) to make a failure go away.
+- **Fix:** find the file's row (the project's `docs/architecture.md` "Where does new code go"). The class name fails → rename it for its role, or move the file where that role lives. No row fits → STOP and ask. A genuinely new kind of file gets a new narrow row plus a docs row in the same change. Never widen an existing row, never park the file at a root. A dead row → delete it, or fix its glob if the files moved.
+- **Tripwire:** directory + AST scan over the source root (generated dirs skipped). It checks four things: (a) a file that matches no row; (b) a public top-level type whose name does not fullmatch its row's pattern; (c) a type with a banned suffix; (d) a row that matches no file. Globs are repo-root relative: `*` never crosses `/`, `**` matches any depth (`app/**/__init__.py` also matches `app/__init__.py`), `?` is one non-`/` character. Config: `placements` (list of `{glob, role, class_names: regex | null}`, where null means not name-policed and `(?!)` means the file may hold no type) and `banned_type_suffixes`. With `placements` empty, the audit reports `N/A CA-23 not adopted`, like CA-18. The "no catch-all" part is review-only.
+- **Scope:** all hand-written source under the source root. The `init` template ships adopted: its manifest covers its own tree.
 
 ---
 

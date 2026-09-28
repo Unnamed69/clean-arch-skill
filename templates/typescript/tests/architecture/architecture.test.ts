@@ -16,15 +16,15 @@ import {
   checkRp1RingRegistry,
   checkRp5WiringModule,
   createCtx,
-  defaultConfig,
   loadTypeScript,
   MECHANICAL_CHECKS,
+  projectConfig,
   type Finding,
 } from "./arch-checks.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(HERE, "..", "..");
-const CONFIG = defaultConfig();
+const CONFIG = projectConfig(); // defaults + this project's PROJECT_PLACEMENTS (CA-23)
 const TS_MODULE = await loadTypeScript(PROJECT_ROOT);
 const CTX = createCtx(TS_MODULE, PROJECT_ROOT, CONFIG);
 
@@ -38,7 +38,7 @@ describe("architecture", () => {
       const check = MECHANICAL_CHECKS[ruleId];
       if (!check) throw new Error(`no check registered for ${ruleId}`);
       const findings = check(CTX);
-      if (findings === null) return; // not adopted by this project (e.g. CA-18 with no queriesDir)
+      if (findings === null) return; // not adopted by this project (CA-18 with no queriesDir, CA-23 with no placements)
       const { kept } = applyExceptions(findings, CONFIG.archExceptions);
       const { newViolations } = applyBaseline(kept, path.join(PROJECT_ROOT, CONFIG.baselineFile));
       expect(newViolations, fmt(newViolations)).toEqual([]);

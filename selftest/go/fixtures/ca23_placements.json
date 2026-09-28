@@ -1,0 +1,12 @@
+{
+  "placements": [
+    {"glob": "bootstrap/wire.go", "role": "wiring module", "type_names": "Container|ContainerBuilder"},
+    {"glob": "utils/*.go", "role": "pure helpers", "type_names": ""},
+    {"glob": "domain/*.go", "role": "entity", "type_names": ""},
+    {"glob": "usecases/ports/*.go", "role": "port", "type_names": "[A-Z][A-Za-z0-9]*Port"},
+    {"glob": "usecases/*.go", "role": "interactor", "type_names": "[A-Z][A-Za-z0-9]*DTO"},
+    {"glob": "interfaces/**/*.go", "role": "handler", "type_names": "[A-Z][A-Za-z0-9]*Handler"},
+    {"glob": "infrastructure/providers/*.go", "role": "provider", "type_names": "[A-Z][A-Za-z0-9]*Provider"},
+    {"glob": "infrastructure/repositories/*.go", "role": "repository", "type_names": "[A-Z][A-Za-z0-9]*Repository"}
+  ]
+}

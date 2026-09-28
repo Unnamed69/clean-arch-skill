@@ -13,7 +13,13 @@ func TestArchitecture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := DefaultConfig()
+	cfg, err := ProjectConfig(repoRoot) // DefaultConfig + templates/go/archcheck.json (CA-23 table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Placements) == 0 {
+		t.Fatal("templates/go/archcheck.json must ship the CA-23 placement table")
+	}
 	c, err := NewCtx(repoRoot, cfg)
 	if err != nil {
 		t.Fatalf("NewCtx: %v", err)

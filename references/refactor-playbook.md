@@ -20,6 +20,8 @@ Enforcement mechanics (ratchet baseline, registration points) from `references/e
 - Every packet brief carries the same common-rules file: pure refactor, no test assertion weakened, the exact gate (only the project's real gate tools — an agent told to run a formatter the repo doesn't use reformats unrelated lines), no git writes, and **"if a tripwire fires and this packet doesn't cover it, STOP and report file, test and why — never edit the check"**. chat-v2: an agent exempted every `while True` with a `break` to get a move green, and reported it as "strictly more precise".
 - Checkpoint between packets with `git add -A` (stage, don't commit): the next packet's work is then exactly the unstaged diff, and a rejected packet is `git checkout -- <files>` back to the checkpoint.
 - Verify a "pure move" mechanically, not by reading: rename similarity in `git diff -M --cached`, or an AST comparison of every moved function against `HEAD` (chat-v2's 983-line builder split: 37 identical, 7 differing only by `self.`→`run.`).
+- **Design first, code second (R13).** Every packet brief asks for a design list BEFORE any code. For each new file or class the list names: the path, the type name, its ring, and its placement row (the glob from the project's `placements` manifest / `docs/architecture.md` "Where does new code go"). A file that fits no row is written as "none fits → STOP", and the agent must not create it. The reviewer checks the list against the manifest and the naming rules, and code starts only after the list is approved. chat-v2: packets that went straight to code produced `PeriodicSweepDriver` at the infrastructure root and `RetrievalLogWriter` beside it, each with every gate green.
+- **A firing tripwire is a STOP, never a narrowing.** The brief says: if any architecture check or placement test goes red, stop and report the file, the check and the output verbatim. Never edit, skip, exempt or widen the check or a placement row. The reviewer opens EVERY diff that touches a tripwire, the arch test config, the `placements` manifest or an exceptions/baseline file, and probes it on the original offender and the closest evasion before accepting it. Packet reports that call a narrowing "more precise" are exactly the ones to reject.
 - Give every packet whose premise is a judgement call (where a parser belongs, whether a port changes) an investigate-first step 0 with an explicit STOP condition, and re-judge the premise yourself when the report lands. The orchestrator's packet can be the wrong one (chat-v2 P7 moved a schema reader into a generic adapter; rejected, re-homed beside the schema).
 
 ## Step 0 — freeze behaviour
@@ -121,10 +123,11 @@ Done when: no domain class has a single-feature consumer without a recorded reas
 
 1. Delete the baseline file and ratchet mode; every check is hard.
 2. Mutation-verify each tripwire once (re-add the original offender, see `file:line`, revert).
-3. Write `docs/architecture.md` + the CLAUDE.md/AGENTS.md section from `references/project-docs.md`.
-4. Offer hook/CI install per `references/enforcement-and-hooks.md` §Install protocol.
+3. Adopt the placement manifest (CA-23) for the final tree, if it was not adopted earlier. Write one narrow row per kind of file and list files at package roots by name. The four sub-checks must go green without a baseline entry. A file that fits no sensible row is a finding: move or rename it, do not write a row for it.
+4. Write `docs/architecture.md` (including "Where does new code go", mirroring the manifest) and the service-root agent rules file from `references/project-docs.md`, plus the one-line pointer in the repo-root `CLAUDE.md`/`AGENTS.md` when the service is nested.
+5. Offer hook/CI/agent stop-gate install per `references/enforcement-and-hooks.md` §Install protocol.
 
-Done when: no baseline file exists; every rule id has a green tripwire (or is recorded review-only); project docs written.
+Done when: no baseline file exists; every rule id has a green tripwire (or is recorded review-only); CA-23 adopted and green; project docs and agent rules file written.
 
 ## Don't repeat chat-v2
 
@@ -144,4 +147,5 @@ Each line cost chat-v2 a re-plan or a re-review.
 - **"Pure" used as the test for domain.** The layer map said "domain = entities + rules (pure)", so 11 of 13 `domain/rules/` classes were one feature's pipeline, and that hid an NLP library in the core, an adapter importing policy, and lane names owned by an algorithm. → CA-20's question ("true without this service?") from step 1; no `rules/` grab-bag directory.
 - **Deny-list for the core.** `lingua` passed a forbidden-modules contract nobody had updated. → CA-02 as an allow-list.
 - **Timer parked at the infrastructure root.** The split-out sweep timer landed as `PeriodicSweepDriver` beside providers and repositories, where no import contract looked; two more modules hid there, one with a docstring explaining it sat there because providers may not import repositories. → Triggers go to `interfaces/<trigger>/` (CA-17); infrastructure holds only adapters (CA-22).
+- **Placement lived only in a README.** Import contracts police the folders they name and nothing checked class names, so misplaced files kept landing green, and agents never read the README row. → A closed-world `placements` manifest (CA-23), an agent rules file at the service root, a design-first list in every packet, and an agent stop-gate so no turn ends red.
 - **A tripwire's own escape hatch.** CA-17 exempted loops with a `break`; a packet agent widened the same hole in a project. → Tripwires flag the shape (waits on the clock), never "has a way out"; probe the closest evasion when rewriting one.

@@ -19,16 +19,16 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 from arch_checks import (  # noqa: E402
     MECHANICAL_CHECKS,
-    Config,
     Ctx,
     apply_baseline,
     apply_exceptions,
     check_rp1_ring_registry,
     check_rp5_wiring_module,
+    project_config,
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-CONFIG = Config()
+CONFIG = project_config()  # defaults + this project's PROJECT_PLACEMENTS (CA-23)
 CTX = Ctx(PROJECT_ROOT, CONFIG)
 
 
@@ -40,7 +40,7 @@ def _format(findings) -> str:
 def test_mechanical_rule(rule_id: str) -> None:
     findings = MECHANICAL_CHECKS[rule_id](CTX)
     if findings is None:
-        pytest.skip(f"{rule_id} not adopted by this project (no queries_dir configured)")
+        pytest.skip(f"{rule_id} not adopted by this project (its opt-in Config field is empty)")
     kept, _stale = apply_exceptions(findings, CONFIG.arch_exceptions)
     new_violations, _resolved = apply_baseline(kept, PROJECT_ROOT / CONFIG.baseline_file)
     assert not new_violations, _format(new_violations)
