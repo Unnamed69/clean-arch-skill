@@ -166,3 +166,89 @@ func TestCA23GlobMatch(t *testing.T) {
 		}
 	}
 }
+
+// templateCopyWith copies the Go template's source tree (go.mod, archcheck.json, cmd/, internal/)
+// into a temp dir and plants one extra file at internal/<rel>, so a CA-23 test runs under the
+// template's OWN ProjectConfig rather than the fixture table.
+func templateCopyWith(t *testing.T, rel, src string) string {
+	t.Helper()
+	template := filepath.Join(here(), "..", "..", "templates", "go")
+	dst := t.TempDir()
+	for _, top := range []string{"go.mod", "archcheck.json", "cmd", "internal"} {
+		root := filepath.Join(template, top)
+		err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			r, _ := filepath.Rel(template, p)
+			if d.IsDir() {
+				return os.MkdirAll(filepath.Join(dst, r), 0o755)
+			}
+			data, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(filepath.Join(dst, r), data, 0o644)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	planted := filepath.Join(dst, "internal", filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(planted), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(planted, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dst
+}
+
+func runTemplateProjectConfig(t *testing.T, root string) []checks.Finding {
+	t.Helper()
+	cfg, err := checks.ProjectConfig(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return runAllWith(t, root, cfg)
+}
+
+// The interactor/policy split (lang/go.md §CA-23): usecases/<feature>/*.go takes verb-first
+// interactor names, usecases/<feature>/policies/*.go takes role-noun policy names, each a closed
+// allow-list. A type on the wrong side of the split is a CA-23 finding under the template table.
+func TestCA23TemplatePolicyNamedTypeInInteractorDirFails(t *testing.T) {
+	root := templateCopyWith(t, "usecases/greetings/farewell_renderer.go",
+		"package greetings\n\n// FarewellRenderer is a policy planted beside the interactors.\ntype FarewellRenderer struct{}\n")
+	found := runTemplateProjectConfig(t, root)
+	logFindings(t, found)
+	f := expectOnlyCA23(t, found, "rename it or move it")
+	if f.Symbol != "FarewellRenderer" {
+		t.Errorf("finding symbol = %s", f.Symbol)
+	}
+}
+
+func TestCA23TemplateInteractorNamedTypeInPoliciesDirFails(t *testing.T) {
+	root := templateCopyWith(t, "usecases/greetings/policies/create_farewell.go",
+		"package policies\n\n// CreateFarewell is an interactor planted among the policies.\ntype CreateFarewell struct{}\n")
+	found := runTemplateProjectConfig(t, root)
+	logFindings(t, found)
+	f := expectOnlyCA23(t, found, "rename it or move it")
+	if f.Symbol != "CreateFarewell" {
+		t.Errorf("finding symbol = %s", f.Symbol)
+	}
+}
+
+func TestCA23TemplateUnlistedVerbAndNounFail(t *testing.T) {
+	// Closed allow-lists: a verb or role noun the template does not ship is added in review, not
+	// accepted by a catch-all.
+	for rel, typ := range map[string]string{
+		"usecases/greetings/delete_greeting.go":             "package greetings\n\ntype DeleteGreeting struct{}\n",
+		"usecases/greetings/policies/greeting_validator.go": "package policies\n\ntype GreetingValidator struct{}\n",
+	} {
+		t.Run(rel, func(t *testing.T) {
+			found := runTemplateProjectConfig(t, templateCopyWith(t, rel, typ))
+			logFindings(t, found)
+			expectOnlyCA23(t, found, "rename it or move it")
+		})
+	}
+}

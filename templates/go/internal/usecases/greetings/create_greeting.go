@@ -1,5 +1,5 @@
-// Package greetings holds the CreateGreeting interactor (ring 2, feature folder under
-// usecases/) and the GreetingPolicy it composes.
+// Package greetings holds the greetings interactors (ring 2, feature folder under usecases/),
+// each named verb-first (CA-23); the pure policies they compose live in greetings/policies.
 package greetings
 
 import (
@@ -7,6 +7,7 @@ import (
 
 	"example.com/app/internal/domain/entities"
 	"example.com/app/internal/usecases/dto"
+	"example.com/app/internal/usecases/greetings/policies"
 	"example.com/app/internal/usecases/ports"
 	"example.com/app/internal/utils"
 )
@@ -20,17 +21,17 @@ import (
 type CreateGreeting struct {
 	store    ports.GreetingStore
 	notifier ports.Notifier
-	policy   *GreetingPolicy
+	renderer *policies.GreetingRenderer
 }
 
 // NewCreateGreeting is the constructor (CA-05): takes every collaborator, constructs none.
-func NewCreateGreeting(store ports.GreetingStore, notifier ports.Notifier, policy *GreetingPolicy) *CreateGreeting {
-	return &CreateGreeting{store: store, notifier: notifier, policy: policy}
+func NewCreateGreeting(store ports.GreetingStore, notifier ports.Notifier, renderer *policies.GreetingRenderer) *CreateGreeting {
+	return &CreateGreeting{store: store, notifier: notifier, renderer: renderer}
 }
 
 // Execute runs the use case.
 func (c *CreateGreeting) Execute(ctx context.Context, name string) (dto.GreetingResponse, error) {
-	message, err := c.policy.Render(name)
+	message, err := c.renderer.Render(name)
 	if err != nil {
 		return dto.GreetingResponse{}, err
 	}

@@ -18,7 +18,7 @@ in the normal test suite.
 |---|---|---|---|
 | utils | `<src>/utils/` | pure generic helpers, one category per file | stdlib |
 | domain | `<src>/domain/` | entities, rules | stdlib, utils<, allowed libs> |
-| use_cases | `<src>/use_cases/` | interactors; `ports/` (interfaces + records); `dto/`; `config`; `errors` | domain, utils |
+| use_cases | `<src>/use_cases/` | interactors in `<feature>/`; the pure policies they compose in `<feature>/policies/`; `ports/` (interfaces + records); `dto/`; `config`; `errors` | domain, utils |
 | interfaces | `<src>/interfaces/` | handlers, guards, error mappers; `<trigger>/` (e.g. `scheduling/`): timers / queue consumers calling inward | use_cases (not ports), domain, utils, <web framework> |
 | infrastructure | `<src>/infrastructure/` | `providers/`, `repositories/`, `<generated>/`, the settings module — nothing else | use_cases, domain, utils; SDKs in providers only |
 | bootstrap | `<src>/bootstrap/` | `wire()`, `Container` (start/aclose), `Server` | everything |
@@ -32,7 +32,8 @@ One row per KIND of file. It mirrors the `placements` manifest (CA-23) row for r
 
 | Placement glob | Role | Type names |
 |---|---|---|
-| `<src>/use_cases/<feature>/*.<ext>` | a feature's interactors + the pure policies they compose | verb names (`CreateGreeting`), no adapter suffix |
+| `<src>/use_cases/<feature>/policies/*.<ext>` | a feature's pure policies (no IO; constructor takes collaborators) | role noun from the closed policy allow-list (`*Renderer`, `*Fuser`, `*Builder`, `*Validator`, `*Rules`…) |
+| `<src>/use_cases/<feature>/*.<ext>` | a feature's interactors: what a handler or timer calls | verb-first from the closed interactor allow-list (`CreateGreeting`); `*Coordinator` for a stateful interactor with several entry methods, only once the project has one |
 | `<src>/use_cases/ports/*.<ext>` | port interfaces + crossing records + Null Objects | the abstraction (`GreetingStore`, `NoNotifier`) |
 | `<src>/interfaces/http/handlers/*.<ext>` | route-owning handlers | `*Handler` |
 | `<src>/interfaces/scheduling/*.<ext>` | timers / queue consumers calling inward | `*Timer`, `*Consumer` |
@@ -65,7 +66,7 @@ No row fits → STOP and ask. Never park a file at a package root and never wide
 | CA-17 triggers-outside-use-cases | loops that wait on the clock are triggers in `interfaces/<trigger>/` (`<Thing>Timer`), call inward; a `break` does not exempt |
 | <CA-18 queries-outside-code> | <SQL only in `<queries dir>`, compiled by `<generator>`> |
 | <CA-19 support-helpers-typechecked> | <`<support dir>` type-checked in the unit suite> |
-| CA-20 domain-holds-enterprise-knowledge | domain = entities, value objects, id spellings; pipeline policy lives in `use_cases/<feature>/` |
+| CA-20 domain-holds-enterprise-knowledge | domain = entities, value objects, id spellings; pipeline policy lives in `use_cases/<feature>/policies/` |
 | CA-21 adapters-take-data-not-policy | providers/repositories import only use-case ports/dto/errors/config; the interactor passes WHAT, the adapter decides HOW |
 | CA-22 infrastructure-holds-only-adapters | infrastructure holds only `providers/`, `repositories/`, generated code and settings; nothing loose at its root |
 | CA-23 placement-manifest | every source file matches one placement row (glob → role → type-name pattern); no `*Driver`/`*Scheduler` types; no dead rows |
@@ -122,7 +123,7 @@ When the service is nested (monorepo), also add ONE line to the repo-root `CLAUD
 <Language> service, Clean-Architecture rings. Source of truth: `docs/architecture.md` (rings, "Where does new code go", registration points). Rule ids `CA-xx` come from the `clean-arch` skill.
 
 ## Ring map (imports point inward only)
-- `<src>/utils/` (0, stdlib) → `<src>/domain/` (1) → `<src>/use_cases/` (2: `<feature>/`, `ports/`, `dto/`, `config`, `errors`)
+- `<src>/utils/` (0, stdlib) → `<src>/domain/` (1) → `<src>/use_cases/` (2: `<feature>/` interactors, `<feature>/policies/` pure policies, `ports/`, `dto/`, `config`, `errors`)
 - `<src>/interfaces/` (3: `http/`, `scheduling/` — entry points that call use cases)
 - `<src>/infrastructure/` (sibling of interfaces; neither imports the other): `providers/`, `repositories/`, <generated dir>, settings — nothing else at its root
 - `<src>/bootstrap/` (composition root) → `<entry file>`
@@ -137,7 +138,9 @@ When the service is nested (monorepo), also add ONE line to the repo-root `CLAUD
 ## Naming
 - Handlers `*Handler`; triggers `*Timer` / `*Consumer` in `<src>/interfaces/scheduling/` (never `*Driver` / `*Scheduler`).
 - Providers `*Provider` in `providers/<tech>/`; repositories `<Tech><Thing>Repository` in `repositories/<tech>/`.
-- Use cases named for their verb (`CreateGreeting`); ports name the abstraction, never the technology.
+- Interactors in `<src>/use_cases/<feature>/`, named verb-first (`CreateGreeting`); pure policies in `<src>/use_cases/<feature>/policies/`, named for their role noun (`GreetingRenderer`). Never a `*Policy`/`*Service` catch-all.
+- The interactor verbs and policy role nouns are closed allow-lists in `<arch test file>`. A new verb or noun is added there deliberately, in review — never widened to `\w+`.
+- Ports name the abstraction, never the technology.
 - File name = the main type's name in the language's file-name case.
 
 ## Collaborators

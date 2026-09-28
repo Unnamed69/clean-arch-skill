@@ -8,7 +8,7 @@
  * without monkeypatching a module import (CA-05's constructor-injection idiom, applied to the
  * composition root itself).
  */
-import { GreetingPolicy } from "../use-cases/greetings/greeting-policy";
+import { GreetingRenderer } from "../use-cases/greetings/policies/greeting-renderer";
 import type { Env } from "../infrastructure/env";
 import { HttpNotifierProvider } from "../infrastructure/providers/notifier/http-notifier-provider";
 import { InMemoryStoreProvider } from "../infrastructure/providers/store/in-memory-store-provider";
@@ -49,8 +49,8 @@ export class ContainerBuilder {
     const store = new GreetingRepository(storeProvider);
 
     const notifier = this.buildNotifier(env, providers);
-    const policy = new GreetingPolicy(env.greetingMaxNameLength);
-    const createGreeting = new CreateGreeting(store, notifier, policy);
+    const renderer = new GreetingRenderer(env.greetingMaxNameLength);
+    const createGreeting = new CreateGreeting(store, notifier, renderer);
 
     const handlers: Handler[] = [new GreetingHandler(createGreeting)];
 

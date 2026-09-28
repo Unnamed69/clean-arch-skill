@@ -100,7 +100,7 @@ def test_ca21_violation_names_file_and_line() -> None:
     finding = found[0]
     assert finding.rule_id == "CA-21"
     assert finding.path.endswith("app/infrastructure/repositories/bad_repository.py")
-    assert finding.line == 4  # the `from app.use_cases.policy import GreetingPolicy` line
+    assert finding.line == 4  # the `from app.use_cases.policy import GreetingRenderer` line
 
 
 def test_ca22_violation_names_the_loose_module() -> None:
@@ -146,6 +146,36 @@ def test_ring_discovery_scans_nested_feature_folders(tmp_path: Path) -> None:
     )
     found = run_all(root)
     assert rule_ids(found) == {"CA-06"}
+
+
+@pytest.mark.parametrize(
+    "fixture_name,offender,expected_rule",
+    [
+        ("ca17_while_true", "app/use_cases/ok.py", "CA-17"),
+        ("ca21_adapter_imports_policy", "app/use_cases/policy.py", "CA-21"),
+    ],
+)
+def test_path_scoped_checks_cover_the_nested_policies_dir(
+    tmp_path: Path, fixture_name: str, offender: str, expected_rule: str
+) -> None:
+    """CA-17 scans the whole use_cases ring and CA-21 flags any non-contract use_cases import;
+    both must still fire when the offending policy sits in `use_cases/<feature>/policies/`."""
+    import shutil
+
+    root = tmp_path / "repo"
+    shutil.copytree(FIXTURES / fixture_name, root)
+    policies = root / "app" / "use_cases" / "greetings" / "policies"
+    policies.mkdir(parents=True)
+    (root / offender).rename(policies / "greeting_renderer.py")
+    repo = root / "app" / "infrastructure" / "repositories" / "bad_repository.py"
+    if repo.exists():
+        repo.write_text(
+            repo.read_text().replace(
+                "app.use_cases.policy", "app.use_cases.greetings.policies.greeting_renderer"
+            )
+        )
+    found = run_all(root)
+    assert rule_ids(found) == {expected_rule}, [(f.rule_id, f.path, f.line) for f in found]
 
 
 def test_the_template_itself_yields_nothing() -> None:
@@ -461,3 +491,31 @@ def test_ca23_template_ships_adopted_and_green() -> None:
     assert ctx.config.placements, "the template must ship a filled PROJECT_PLACEMENTS"
     assert MECHANICAL_CHECKS["CA-23"](ctx) == []
     assert run_all(template_root, project_config()) == []
+
+
+@pytest.mark.parametrize(
+    "rel,source",
+    [
+        # a role-noun policy dropped in the interactor dir
+        ("app/use_cases/greetings/farewell_renderer.py", "class FarewellRenderer:\n"),
+        # a verb-first interactor dropped in the policies dir
+        ("app/use_cases/greetings/policies/create_farewell.py", "class CreateFarewell:\n"),
+        # a `*Policy` catch-all name fits neither allow-list
+        ("app/use_cases/greetings/policies/farewell_policy.py", "class FarewellPolicy:\n"),
+    ],
+)
+def test_ca23_template_separates_interactors_from_policies(tmp_path: Path, rel: str, source: str) -> None:
+    """The template's closed allow-lists: interactors verb-first in `use_cases/<feature>/`,
+    policies by role noun in `use_cases/<feature>/policies/`; a name in the wrong home fails."""
+    import shutil
+
+    root = tmp_path / "repo"
+    shutil.copytree(
+        REPO_ROOT / "templates" / "python",
+        root,
+        ignore=shutil.ignore_patterns(".venv", "*cache*", "uv.lock"),
+    )
+    target = root / rel
+    target.write_text(source + "    def __init__(self) -> None:\n        self.x = 1\n")
+    found = MECHANICAL_CHECKS["CA-23"](Ctx(root, project_config()))
+    assert [(f.rule_id, f.path.split("repo/", 1)[-1], f.line) for f in found] == [("CA-23", rel, 1)]

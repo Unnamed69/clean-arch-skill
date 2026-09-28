@@ -13,6 +13,7 @@ import (
 	repostore "example.com/app/internal/infrastructure/repositories/store"
 	"example.com/app/internal/interfaces/http/handlers"
 	"example.com/app/internal/usecases/greetings"
+	"example.com/app/internal/usecases/greetings/policies"
 	"example.com/app/internal/usecases/ports"
 )
 
@@ -40,8 +41,8 @@ func (b *ContainerBuilder) Wire() *Container {
 	store := repostore.NewGreetingRepository(storeProvider)
 
 	notifier, providers := b.notifier(settings, providers)
-	policy := greetings.NewGreetingPolicy(settings.GreetingMaxNameLength)
-	createGreeting := greetings.NewCreateGreeting(store, notifier, policy)
+	renderer := policies.NewGreetingRenderer(settings.GreetingMaxNameLength)
+	createGreeting := greetings.NewCreateGreeting(store, notifier, renderer)
 
 	hs := []handlers.Handler{handlers.NewGreetingHandler(createGreeting)}
 

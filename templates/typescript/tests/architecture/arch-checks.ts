@@ -272,7 +272,12 @@ export const PROJECT_PLACEMENTS: Placement[] = [
   { glob: "src/domain/entities/*.ts", role: "entity", classNames: String.raw`[A-Z][A-Za-z0-9]*` },
   { glob: "src/use-cases/dto/*.ts", role: "dto", classNames: String.raw`[A-Z][A-Za-z0-9]*(Request|Response)` },
   { glob: "src/use-cases/ports/*.ts", role: "port", classNames: String.raw`[A-Z][A-Za-z0-9]*` },
-  { glob: "src/use-cases/*/*.ts", role: "interactor or feature policy", classNames: String.raw`[A-Z][A-Za-z0-9]*` },
+  // Pure policies (no IO), named for their role noun. CLOSED allow-list: a new role noun
+  // (`Fuser`, `Validator`, `Rules`, …) is added here deliberately, in review — never `\w+`.
+  { glob: "src/use-cases/*/policies/*.ts", role: "pure policy", classNames: String.raw`[A-Z][A-Za-z0-9]*Renderer` },
+  // Interactors, verb-first `<Verb><Object>`. CLOSED allow-list: a new verb (or `*Coordinator` for
+  // a stateful multi-entry interactor) is added here deliberately, in review — never `\w+`.
+  { glob: "src/use-cases/*/*.ts", role: "interactor", classNames: String.raw`Create[A-Z][A-Za-z0-9]*` },
   { glob: "src/infrastructure/env.ts", role: "settings", classNames: String.raw`Env` },
   { glob: "src/infrastructure/providers/*/*-provider.ts", role: "provider", classNames: String.raw`[A-Z][A-Za-z0-9]*Provider|FetchLike` },
   { glob: "src/infrastructure/repositories/*/*-repository.ts", role: "repository", classNames: String.raw`[A-Z][A-Za-z0-9]*Repository` },

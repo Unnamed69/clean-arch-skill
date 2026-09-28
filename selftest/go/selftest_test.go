@@ -95,6 +95,9 @@ var mechanicalFixtures = map[string]string{
 	// ring scan is not limited to the usecases/ root.
 	"ca17_daemon_break_on_stop_flag": "CA-17",
 	"ca21_adapter_imports_policy":    "CA-21",
+	// The same violation against a policy nested at usecases/<feature>/policies/ (the CA-23
+	// interactor/policy split): CA-21 must not be limited to the usecases/ root or one level down.
+	"ca21_adapter_imports_nested_policy": "CA-21",
 	// A loose file at the infrastructure root (not providers/, repositories/, generated, or the
 	// settings module) sits outside every import contract — chat-v2 hid three there.
 	"ca22_loose_infrastructure_file": "CA-22",

@@ -21,7 +21,7 @@ Done when: language fixed, lang file and rulebook read.
 1. Copy `templates/<lang>/` into the target; rename the package/module placeholder to the project name.
 2. Run the arch test command from `lang/<lang>.md`.
 3. Mutation-check one tripwire: apply the mutation `lang/<lang>.md` names for init (e.g. a free function doing I/O in a use case, CA-06), see it fail naming `file:line`, revert.
-4. Keep the template's placement manifest (CA-23) adopted. Every file the rename step moved or added needs its row, and the manifest stays green.
+4. Keep the template's placement manifest (CA-23) adopted. Every file the rename step moved or added needs its row, and the manifest stays green. Interactors go in `use_cases/<feature>/` (verb-first), the pure policies they compose in `use_cases/<feature>/policies/` (role noun); each row's allow-list holds only the project's own verbs / role nouns, extended deliberately, in review.
 5. Write `docs/architecture.md` (with "Where does new code go", mirroring the manifest) and the service-root agent rules file (`CLAUDE.md`/`AGENTS.md`), both from `references/project-docs.md`, filled for this project. When the service is nested, add the one-line pointer to the repo-root `CLAUDE.md`/`AGENTS.md`.
 6. Optional, opt-in: hook/CI/agent stop-gate install (see below).
 

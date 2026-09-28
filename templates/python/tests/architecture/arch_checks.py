@@ -184,10 +184,16 @@ class Config:
 
 # CA-23 name patterns reused by several PROJECT_PLACEMENTS rows.
 NO_CLASSES = r"(?!)"
-# Values and policies: any PascalCase name that does not read as an adapter or trigger.
+# Values (entities): any PascalCase name that does not read as an adapter or trigger.
 NOT_AN_ADAPTER = r"(?!\w*(Provider|Repository|Handler|Timer|Consumer|Guard|Mapper)$)[A-Z]\w*"
 # Ports name the abstraction (`GreetingStore`), never an implementation role.
 PORT_NAME = r"(?!\w*(Provider|Handler|Timer|Consumer|Guard|Mapper)$)[A-Z]\w*"
+# Pure policies under `use_cases/<feature>/policies/`: named for their role noun. A new role noun
+# (`Fuser`, `Builder`, `Validator`, `Rules`…) is added here deliberately, in review.
+POLICY_NAME = r"\w+(Renderer)"
+# Feature interactors under `use_cases/<feature>/`: named verb-first. A new verb (or `\w+Coordinator`
+# for a stateful interactor with several entry methods) is added here deliberately, in review.
+INTERACTOR_NAME = r"(Create)\w+"
 
 # RP-7: this project's placement manifest (CA-23). Every hand-written file under `src_root` must
 # match a row; a new KIND of file needs a new row here (and a row in docs/architecture.md "Where
@@ -208,10 +214,11 @@ PROJECT_PLACEMENTS: list[dict] = [
         "class_names": PORT_NAME,
     },
     {
-        "glob": "app/use_cases/*/*.py",
-        "role": "a feature's interactors + the pure policies they compose",
-        "class_names": NOT_AN_ADAPTER,
+        "glob": "app/use_cases/*/policies/*.py",
+        "role": "a feature's pure policies (no IO), composed by its interactors",
+        "class_names": POLICY_NAME,
     },
+    {"glob": "app/use_cases/*/*.py", "role": "a feature's interactors", "class_names": INTERACTOR_NAME},
     {
         "glob": "app/interfaces/http/handlers/*.py",
         "role": "route-owning handlers + Handler protocol + request models",

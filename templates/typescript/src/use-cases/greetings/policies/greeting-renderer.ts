@@ -1,11 +1,12 @@
 /**
- * Domain rule (ring 1): a class whose only collaborators are its own tunables.
+ * Policy (ring 2, `use-cases/<feature>/policies/`): pure — no IO, no ports — and named for its
+ * role noun (`*Renderer`), never for the category (`*Policy`); CA-23 enforces the suffix.
  *
  * CA-05: a rule class with no injected collaborators still takes its tunables through the
  * constructor (never a bare module constant), so a caller can vary them without editing this
  * file — here, `maxNameLength` — with a default so most callers need not think about it.
  */
-export class GreetingPolicy {
+export class GreetingRenderer {
   private readonly maxNameLength: number;
 
   constructor(maxNameLength = 80) {

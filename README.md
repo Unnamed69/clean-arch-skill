@@ -160,7 +160,7 @@ Code `Stop`/`SubagentStop` hook that won't let the agent finish while the checks
 the skill shows a warning first (what gets installed, what it runs, how long it takes, how to bypass
 or uninstall), asks you, and records the decision in `docs/architecture.md`.
 
-Adding a component inside an existing layer needs **no** config change, as long as an existing placement row fits it. Only seven things require a
+Adding a component inside an existing layer needs **no** config change, as long as an existing placement row fits it (and, for a use case, its verb or role noun is already on the row's closed allow-list: interactors verb-first in `use_cases/<feature>/`, pure policies by role noun in `use_cases/<feature>/policies/`). Only seven things require a
 config edit (a new layer, a new allowed library, a documented exception, a new kind of file, and so on). They are
 listed in `references/enforcement-and-hooks.md`, and forgetting one fails loudly with the file to
 edit.

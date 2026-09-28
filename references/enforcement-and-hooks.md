@@ -55,7 +55,10 @@ Keep the list to about three per language, each entry with a reason and an owner
 Nothing else is a registration point. If a proposed check would need a per-component edit, redesign
 it to glob a ring directory instead. RP-7 is per KIND of file (a glob row), not per file. A new
 component that fits an existing row needs no edit. No row fits → STOP and ask the user; never widen
-a row to make a file pass.
+a row to make a file pass. The one per-name edit is deliberate: the use-case rows carry closed
+allow-lists (interactor verbs for `use_cases/<feature>/`, policy role nouns for
+`use_cases/<feature>/policies/`, CA-23), so a genuinely new verb or role noun is added to its list in
+review — never replaced by `\w+`.
 
 ## Where checks run
 

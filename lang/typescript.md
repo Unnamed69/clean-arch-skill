@@ -11,7 +11,7 @@ Root is `src/` (ESM, `"type": "module"`). Filenames are kebab-case.
 |---|---|---|
 | utils | `src/utils/` | no project imports, one category per file |
 | domain | `src/domain/entities/`, `src/domain/identity/` | what stays true without this service (CA-20); no `rules/` grab-bag |
-| use-cases | `src/use-cases/<feature>/`, `src/use-cases/ports/`, `src/use-cases/dto/` | a feature folder holds its interactors + the pure policies they compose; cross-cutting interactors at the root; ports own the records crossing them |
+| use-cases | `src/use-cases/<feature>/`, `src/use-cases/ports/`, `src/use-cases/dto/` | `<feature>/*.ts` holds interactors only (verb-first `<Verb><Object>`, e.g. `CreateGreeting`); `<feature>/policies/*.ts` holds the pure policies they compose (no IO, role-noun names, e.g. `GreetingRenderer`); cross-cutting interactors at the root; ports own the records crossing them |
 | interfaces | `src/interfaces/http/handlers/` (or `cli/`, `grpc/`…) | sibling of infrastructure |
 | infrastructure | `src/infrastructure/providers/`, `src/infrastructure/repositories/` | sibling of interfaces |
 | bootstrap | `src/bootstrap/` | `wire()` + `Container` + `Server` |
@@ -20,9 +20,10 @@ Root is `src/` (ESM, `"type": "module"`). Filenames are kebab-case.
 Ring classification (`Ctx.ringOfPath`) reads only the FIRST path segment under `srcRoot` and
 matches it against `Config.archRings[ring].path`'s own first segment — a feature folder nested
 arbitrarily deep under `use-cases/` (`use-cases/greetings/create-greeting.ts`,
-`use-cases/greetings/greeting-policy.ts`) is already `"use-cases"` by this rule, with no glob to
-widen. `selftest/typescript/fixtures/ca06_nested_use_case_folder` proves a violation two levels
-deep under a ring directory is still scanned (§Checks CA-06).
+`use-cases/greetings/policies/greeting-renderer.ts`) is already `"use-cases"` by this rule, with
+no glob to widen. `selftest/typescript/fixtures/ca06_nested_use_case_folder` proves a violation two
+levels deep under a ring directory is still scanned (§Checks CA-06); `ca21_adapter_imports_nested_policy`
+proves the same for a `policies/` module three levels deep (§CA-21).
 
 ## Idiom mapping
 
@@ -254,8 +255,8 @@ the interactor in its constructor and calling it inward — not a `*Driver` in `
 
 Scans every file in the `infrastructure` ring for a non-type-only import edge whose target
 resolves inside the `use-cases` ring. Legal only when the first path segment past `use-cases/` is `ports`, `dto`, `errors`, or
-`config` (`CA21_ALLOWED_USE_CASES_MODULES`) — an interactor or a feature-folder policy module
-(`use-cases/<feature>/...`) fails. No exemption: triggers live in `interfaces/<trigger>/`
+`config` (`CA21_ALLOWED_USE_CASES_MODULES`) — an interactor (`use-cases/<feature>/*.ts`) or a
+policy (`use-cases/<feature>/policies/*.ts`) fails; the first-segment rule covers any depth. No exemption: triggers live in `interfaces/<trigger>/`
 (CA-17), and CA-22 keeps everything else out of `infrastructure/`.
 
 ## CA-22 in TypeScript form
@@ -295,6 +296,22 @@ declares its placements. `init` ships them: the template's table is `PROJECT_PLA
 that table; `architecture.test.ts` uses it, and so does the CLI when `--root` is the project
 itself. An init'ed project therefore starts adopted and green, and a new kind of file adds one
 tight row in the same change.
+
+Interactors and policies get separate rows, policies first (first match wins — the interactor
+glob `src/use-cases/*/*.ts` does not cross into `policies/`, but the order keeps that obvious):
+
+```ts
+{ glob: "src/use-cases/*/policies/*.ts", role: "pure policy", classNames: String.raw`[A-Z][A-Za-z0-9]*Renderer` },
+{ glob: "src/use-cases/*/*.ts", role: "interactor", classNames: String.raw`Create[A-Z][A-Za-z0-9]*` },
+```
+
+Both are CLOSED allow-lists holding only the template's own words (`Renderer`, `Create`). A project
+adds a role noun (`Fuser`, `Builder`, `Validator`, `Rules`, …), a verb (`Retrieve`, `Reindex`, …) or
+`[A-Z][A-Za-z0-9]*Coordinator` (a stateful interactor with several entry methods) deliberately, in
+review, when it first has one — never a `\w+`-style catch-all, and never `*Policy` (the category,
+not a role: it would let anything into `policies/`). The selftest proves under the template's own
+`projectConfig()` that a `*Renderer` in the interactor dir, a `Create*` in `policies/`, and a
+`*Policy` in `policies/` each fail CA-23.
 
 ## Unlayered / smell-scan mode — and a precision fix from auditing real code
 

@@ -6,14 +6,15 @@ import (
 
 	"example.com/app/internal/testsupport"
 	"example.com/app/internal/usecases/greetings"
+	"example.com/app/internal/usecases/greetings/policies"
 	"example.com/app/internal/usecases/ports"
 )
 
 func TestCreateGreeting_Execute_savesAndNotifies(t *testing.T) {
 	store := testsupport.NewFakeGreetingStore()
 	notifier := testsupport.NewFakeNotifier(ports.NotificationResult{Delivered: true, Detail: "ok"})
-	policy := greetings.NewGreetingPolicyDefault()
-	uc := greetings.NewCreateGreeting(store, notifier, policy)
+	renderer := policies.NewGreetingRendererDefault()
+	uc := greetings.NewCreateGreeting(store, notifier, renderer)
 
 	resp, err := uc.Execute(context.Background(), "Ada")
 	if err != nil {
@@ -33,21 +34,21 @@ func TestCreateGreeting_Execute_savesAndNotifies(t *testing.T) {
 func TestCreateGreeting_Execute_rejectsEmptyName(t *testing.T) {
 	store := testsupport.NewFakeGreetingStore()
 	notifier := testsupport.NewFakeNotifier(ports.NotificationResult{})
-	policy := greetings.NewGreetingPolicyDefault()
-	uc := greetings.NewCreateGreeting(store, notifier, policy)
+	renderer := policies.NewGreetingRendererDefault()
+	uc := greetings.NewCreateGreeting(store, notifier, renderer)
 
 	if _, err := uc.Execute(context.Background(), "   "); err == nil {
 		t.Fatal("expected an error for an empty name, got nil")
 	}
 	if len(notifier.Notified) != 0 {
-		t.Errorf("notifier must not be called when the policy rejects the name")
+		t.Errorf("notifier must not be called when the renderer rejects the name")
 	}
 }
 
 func TestCreateGreeting_Execute_noNotifier(t *testing.T) {
 	store := testsupport.NewFakeGreetingStore()
-	policy := greetings.NewGreetingPolicyDefault()
-	uc := greetings.NewCreateGreeting(store, ports.NoNotifier{}, policy)
+	renderer := policies.NewGreetingRendererDefault()
+	uc := greetings.NewCreateGreeting(store, ports.NoNotifier{}, renderer)
 
 	resp, err := uc.Execute(context.Background(), "Grace")
 	if err != nil {

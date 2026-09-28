@@ -1,6 +1,7 @@
-"""Pipeline policy (ring 2, `use_cases/greetings/`): message rendering tuned for this feature,
-not a business-vocabulary entity — it stays beside the interactor that composes it (CA-20), not
-in `domain/`. Its only consumer is `CreateGreeting`.
+"""Pipeline policy (ring 2, `use_cases/greetings/policies/`): message rendering tuned for this
+feature, not a business-vocabulary entity — it stays under the feature whose interactor composes
+it (CA-20), not in `domain/`, and is named for its role noun
+(`*Renderer`, CA-23 policy row). Its only consumer is `CreateGreeting`.
 
 CA-05: a rule class with no collaborators still takes its tunables through the constructor
 (never a bare module constant), so a caller can vary them without editing this file — here,
@@ -10,7 +11,7 @@ CA-05: a rule class with no collaborators still takes its tunables through the c
 from __future__ import annotations
 
 
-class GreetingPolicy:
+class GreetingRenderer:
     def __init__(self, max_name_length: int = 80) -> None:
         self._max_name_length = max_name_length
 

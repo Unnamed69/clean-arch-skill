@@ -13,7 +13,7 @@ just needs the two `Config` fields set once.
 |---|---|---|
 | utils | `app/utils/` | stdlib only, one category per file |
 | domain | `app/domain/entities/`, `app/domain/identity/` | what stays true without this service (CA-20); no `rules/` grab-bag |
-| use_cases | `app/use_cases/<feature>/`, `app/use_cases/ports/`, `app/use_cases/dto/` | a feature folder holds its interactors + the pure policies they compose; cross-cutting interactors at the root; ports own the records crossing them |
+| use_cases | `app/use_cases/<feature>/`, `app/use_cases/<feature>/policies/`, `app/use_cases/ports/`, `app/use_cases/dto/` | a feature folder holds its interactors (verb-first: `CreateGreeting`); its `policies/` subpackage holds the pure policies they compose (role noun: `GreetingRenderer`); cross-cutting interactors at the root; ports own the records crossing them |
 | interfaces | `app/interfaces/http/handlers/` (or `cli/`, `grpc/`…); `app/interfaces/scheduling/` for timers / queue consumers (CA-17) | sibling of infrastructure; triggers are driving adapters like handlers |
 | infrastructure | `app/infrastructure/providers/`, `app/infrastructure/repositories/`, `app/infrastructure/settings.py` | sibling of interfaces; nothing else (CA-22) |
 | bootstrap | `app/bootstrap/` | `wire()` + `Container` + `Server` |
@@ -78,7 +78,7 @@ project owns its copy after `init`).
 | CA-20 domain-holds-enterprise-knowledge | review — list domain classes with their consumers; a class consumed by one feature only is a finding (no check function, no cheap mechanical proof) | n/a — inspect `app/domain/` by reading |
 | CA-21 adapters-take-data-not-policy | `check_ca_21` — providers/repositories may import `use_cases` only through `ports`/`dto`/`errors`/`config` | `pytest tests/architecture -k CA-21` |
 | CA-22 infrastructure-holds-only-adapters | `check_ca_22` — every `.py` under `app/infrastructure/` is in `Config.providers_dir`/`repositories_dir`/`generated_dirs`, is `Config.settings_module`, or is `infrastructure/__init__.py` | `pytest tests/architecture -k CA-22` |
-| CA-23 placement-manifest | `check_ca_23`. It returns `None` (N/A) when `Config.placements` is empty. Otherwise every `.py` under `src_root` (minus generated dirs) must match a row, first match wins, globs repo-root relative (`glob_regex`: `*` never crosses `/`, `**/` = zero or more dirs). Public top-level `class`/`type` names must fullmatch the row's `class_names` (`None` = not policed, `NO_CLASSES` = `(?!)`). No class anywhere may end in `banned_type_suffixes` (a leading `_` is ignored). Every row must match a file. The template's own manifest is `PROJECT_PLACEMENTS`: the pytest wrapper uses `project_config()`, and the CLI uses it only when `--root` is this project. | `pytest tests/architecture -k CA-23` |
+| CA-23 placement-manifest | `check_ca_23`. It returns `None` (N/A) when `Config.placements` is empty. Otherwise every `.py` under `src_root` (minus generated dirs) must match a row, first match wins, globs repo-root relative (`glob_regex`: `*` never crosses `/`, `**/` = zero or more dirs). Public top-level `class`/`type` names must fullmatch the row's `class_names` (`None` = not policed, `NO_CLASSES` = `(?!)`). No class anywhere may end in `banned_type_suffixes` (a leading `_` is ignored). Every row must match a file. The template's own manifest is `PROJECT_PLACEMENTS`: the pytest wrapper uses `project_config()`, and the CLI uses it only when `--root` is this project. Use cases get two rows per feature, `app/use_cases/*/policies/*.py` → `POLICY_NAME` (template: `\w+(Renderer)`) before `app/use_cases/*/*.py` → `INTERACTOR_NAME` (template: `(Create)\w+`); both are closed allow-lists holding only the template's own words, extended deliberately, in review (`\w+Coordinator`, further verbs / role nouns). A policy sub-package (`policies/<builder>/*.py`) needs its own row. | `pytest tests/architecture -k CA-23` |
 
 Everything else in `rules.md` for each rule (the "why", the smell, the full fix) is prose; the
 table above is the mechanical half only.
@@ -186,7 +186,7 @@ A free (module-level) `def`/`async def` is legal ONLY in `app/utils/*.py`, as `m
 `app/main.py`, and inside `Config.generated_dirs`. Everything else — including a helper that feels
 "too small for a class" — is a method: public if another ring calls it, private (`_leading_underscore`)
 otherwise. A rule class with no collaborators still takes its tunables through `__init__` (see
-`GreetingPolicy` in the template) rather than as bare module constants, so a caller can vary them.
+`GreetingRenderer` in `app/use_cases/greetings/policies/` in the template) rather than as bare module constants, so a caller can vary them.
 
 ## CA-19 in Python form
 

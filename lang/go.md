@@ -14,7 +14,7 @@ Go package names cannot contain `_` or `-`, so ring directory names are single l
 |---|---|---|
 | utils | `internal/utils/` | stdlib only, one category per file |
 | domain | `internal/domain/entities/`, `internal/domain/identity/` | what stays true without this service (CA-20); no `rules/` grab-bag |
-| usecases | `internal/usecases/<feature>/`, `internal/usecases/ports/`, `internal/usecases/dto/` | a feature package holds its interactors + the pure policies they compose; cross-cutting interactors at the root; ports own the records crossing them |
+| usecases | `internal/usecases/<feature>/`, `internal/usecases/<feature>/policies/`, `internal/usecases/ports/`, `internal/usecases/dto/` | a feature package holds only its interactors (verb-first `<Verb><Object>`, or `*Coordinator` for a stateful interactor with several entry methods); the pure policies (no IO) they compose live in its `policies` sub-package, named for their role noun (`*Renderer`, `*Fuser`, `*Rules`…) — CA-23 enforces the split; cross-cutting interactors at the root; ports own the records crossing them |
 | interfaces | `internal/interfaces/http/handlers/` (or `cli/`, `grpc/`…), `internal/interfaces/scheduling/` (triggers: `<Thing>Timer`/`<Thing>Consumer`) | sibling of infrastructure; every driving adapter, triggers included (CA-17) |
 | infrastructure | `internal/infrastructure/providers/`, `internal/infrastructure/repositories/`, generated dirs, the settings file | sibling of interfaces; nothing else lives here (CA-22) |
 | bootstrap | `internal/bootstrap/` | `wire.go` (`ContainerBuilder.Wire()`) + `Container` (`Start`/`Close`) + `Server` |
@@ -303,7 +303,9 @@ scope that resolves to the `usecases` ring (`Ctx.RingOfImport`), it must match �
 `/`-boundary prefix, same matching rule as RP-2's `thirdPartyAllowed` — one of four contract sub-packages: `Config.PortsDir`
 (`usecases/ports`), `Config.DtoDir` (`usecases/dto`), `Config.ErrorsDir` (`usecases/errors`),
 `Config.ConfigDir` (`usecases/config`). Any other `usecases` import (the root `usecases` package,
-a feature package under `usecases/<feature>/`, or any future sub-package outside the four) fails.
+a feature package under `usecases/<feature>/`, its `usecases/<feature>/policies/` sub-package, or any
+future sub-package outside the four) fails — the ring match is a path prefix, so nesting depth never
+hides a policy (selftest fixture `ca21_adapter_imports_nested_policy`).
 `DtoDir`/`ErrorsDir`/`ConfigDir` need not exist on disk — the template ships none of the last two
 yet, so the check simply never matches that prefix; a project adopts them by creating the package
 at the configured path, no check-side change needed.
@@ -349,7 +351,28 @@ per directory (`usecases/dto/*.go` → `…(Request|Response)`, `infrastructure/
 `…(Provider|Row)`, `infrastructure/repositories/*/*.go` → `…Repository`,
 `interfaces/http/handlers/*.go` → `…(Handler|Request|Response)`, `testsupport/*.go` → `Fake…`),
 explicit filenames at ring roots (`infrastructure/settings.go`, `bootstrap/{container,wire,server}.go`),
-no catch-all. A new directory is a new row, added deliberately. D: chat-v2 landed misplaced and
+no catch-all. A new directory is a new row, added deliberately.
+
+Interactors and policies get separate rows, policies first (first match wins, and `*` never
+crosses `/`, so `usecases/*/*.go` alone would not see `policies/` anyway — but the more specific
+row goes first by convention):
+
+| Glob | Role | Template `type_names` (closed allow-list) |
+|---|---|---|
+| `usecases/*/policies/*.go` | pure policy (no IO), named for its role noun | `[A-Z][A-Za-z0-9]*Renderer` |
+| `usecases/*/*.go` | interactor, verb-first `<Verb><Object>` | `Create[A-Z][A-Za-z0-9]*` |
+
+Both lists hold ONLY the template's own verbs / role nouns. A new verb (`Reindex`, `Retrieve`…) or
+role noun (`Fuser`, `Builder`, `Validator`, `Rules`…) is added to the regex deliberately, in review
+— alternate it in (`(Create|Reindex)[A-Z][A-Za-z0-9]*`), never replace it with a catch-all such as
+`[A-Z][A-Za-z0-9]*`. A project that ships a stateful interactor with several entry methods adds
+`[A-Z][A-Za-z0-9]*Coordinator` to the interactor row then; the template has none, so it is not
+listed. JSON has no comments, so the `role` strings carry the "added in review" note. As with
+every row, (b) checks EXPORTED types only — `NewX` constructors are funcs and unaffected. D:
+chat-v2's `use_cases/<feature>/` mixed `ReindexGame`/`RetrieveObjects` with the `RrfFuser`/
+`SynonymRules` they compose, so no strict name rule could apply to either. Selftest:
+`TestCA23Template*` plant a policy-named type beside the interactors, an interactor-named type in
+`policies/`, and an unlisted verb / noun, each failing (b) under the template's own `ProjectConfig`. D: chat-v2 landed misplaced and
 misnamed types with every gate green, because import contracts only police the folders they name
 and nothing checked names; a closed-world manifest was the fix.
 

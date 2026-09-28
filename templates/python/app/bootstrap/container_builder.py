@@ -21,7 +21,7 @@ from app.infrastructure.settings import Settings
 from app.interfaces.http.handlers.greeting_handler import GreetingHandler
 from app.interfaces.http.handlers.handler import Handler
 from app.use_cases.greetings.create_greeting import CreateGreeting
-from app.use_cases.greetings.greeting_policy import GreetingPolicy
+from app.use_cases.greetings.policies.greeting_renderer import GreetingRenderer
 from app.use_cases.ports.notifier import NoNotifier, Notifier
 
 
@@ -49,8 +49,8 @@ class ContainerBuilder:
         store = GreetingRepository(store_provider)
 
         notifier = self._notifier(settings, providers)
-        policy = GreetingPolicy(settings.greeting_max_name_length)
-        create_greeting = CreateGreeting(store, notifier, policy)
+        renderer = GreetingRenderer(settings.greeting_max_name_length)
+        create_greeting = CreateGreeting(store, notifier, renderer)
 
         handlers: list[Handler] = [GreetingHandler(create_greeting)]
 

@@ -111,7 +111,7 @@ Done when: all remaining non-S4 baseline entries = 0; gate green.
 
 ## Step 6b — place code by what it means, not by whether it is pure
 
-1. List every class under `domain/` with its consumers. Keep entities, value objects, id spellings and shared vocabularies; move each pipeline policy to `use_cases/<feature>/` beside the interactor that composes it (CA-20). Interactors join their feature folder too; cross-cutting ones stay at the root.
+1. List every class under `domain/` with its consumers. Keep entities, value objects, id spellings and shared vocabularies; move each pipeline policy to `use_cases/<feature>/policies/` under the feature whose interactor composes it, named for its role noun (CA-20, CA-23). Interactors join their feature folder (`use_cases/<feature>/`), named verb-first; cross-cutting ones stay at the root.
 2. Shared constants reached off an algorithm class → a domain vocabulary module; adapters stop importing policy and take computed inputs as a named record through the port (CA-21).
 3. Third-party capability found in domain → port + adapter (CA-01/CA-02); stateless helpers → `utils/` (CA-03).
 4. Before each move, list the directory-scoped tripwires on both sides of it (`rules.md` Tripwire hygiene): code moving in may trip one; code moving out may leave one scanning nothing. Widen scopes in the same commit.
@@ -148,4 +148,5 @@ Each line cost chat-v2 a re-plan or a re-review.
 - **Deny-list for the core.** `lingua` passed a forbidden-modules contract nobody had updated. → CA-02 as an allow-list.
 - **Timer parked at the infrastructure root.** The split-out sweep timer landed as `PeriodicSweepDriver` beside providers and repositories, where no import contract looked; two more modules hid there, one with a docstring explaining it sat there because providers may not import repositories. → Triggers go to `interfaces/<trigger>/` (CA-17); infrastructure holds only adapters (CA-22).
 - **Placement lived only in a README.** Import contracts police the folders they name and nothing checked class names, so misplaced files kept landing green, and agents never read the README row. → A closed-world `placements` manifest (CA-23), an agent rules file at the service root, a design-first list in every packet, and an agent stop-gate so no turn ends red.
+- **Interactors and policies shared a folder.** `use_cases/<feature>/` held both the verb-named entry points and the pure policies they compose, so its manifest row could only say "not an adapter" (R14). → Policies live in `use_cases/<feature>/policies/`; each dir's row carries a closed allow-list (interactor verbs, policy role nouns) widened only in review.
 - **A tripwire's own escape hatch.** CA-17 exempted loops with a `break`; a packet agent widened the same hole in a project. → Tripwires flag the shape (waits on the clock), never "has a way out"; probe the closest evasion when rewriting one.

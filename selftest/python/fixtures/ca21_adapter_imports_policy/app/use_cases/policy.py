@@ -1,4 +1,4 @@
-class GreetingPolicy:
+class GreetingRenderer:
     def __init__(self) -> None:
         pass
 

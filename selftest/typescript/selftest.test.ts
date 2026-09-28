@@ -15,6 +15,7 @@
  */
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -85,6 +86,8 @@ const MECHANICAL_FIXTURES: Record<string, string> = {
   // D correction: a break on a stop flag no longer exempts a loop whose body waits.
   ca17_break_on_stop_flag: "CA-17",
   ca21_adapter_imports_policy: "CA-21",
+  // The same import one level deeper: a policy under `use-cases/<feature>/policies/`.
+  ca21_adapter_imports_nested_policy: "CA-21",
   // A loose module at the infrastructure root (not providers/, repositories/, generated, settings).
   ca22_loose_infrastructure_module: "CA-22",
 };
@@ -367,5 +370,59 @@ describe("CA-23 placement-manifest", () => {
     const found = runAll(path.join(FIXTURES, "ca23_unplaced_file"), ca23Config());
     expect(found.every((f) => f.name === "placement-manifest")).toBe(true);
     expect(SEVERITY["CA-23"]).toBe("S3");
+  });
+});
+
+// ---- CA-23 under the template's OWN manifest: interactors and policies are separate homes ----
+
+describe("CA-23 template manifest: interactor dir vs policies/ dir", () => {
+  const TEMPLATE_ROOT = path.join(SKILL_ROOT, "templates", "typescript");
+
+  /** A throwaway copy of the template's src/ + tsconfig with one extra file injected. */
+  function templateWith(relFile: string, body: string): string {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ca23-template-"));
+    fs.cpSync(path.join(TEMPLATE_ROOT, "src"), path.join(root, "src"), { recursive: true });
+    fs.copyFileSync(path.join(TEMPLATE_ROOT, "tsconfig.json"), path.join(root, "tsconfig.json"));
+    fs.mkdirSync(path.dirname(path.join(root, relFile)), { recursive: true });
+    fs.writeFileSync(path.join(root, relFile), body, "utf8");
+    return root;
+  }
+
+  function ca23Only(root: string): Array<[string, string, string]> {
+    try {
+      return runAll(root, projectConfig()).map((f) => [f.ruleId, f.path, f.symbol]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  it("the policies row precedes the interactor row (first match wins)", () => {
+    const globs = projectConfig().placements.map((p) => p.glob);
+    expect(globs.indexOf("src/use-cases/*/policies/*.ts")).toBeGreaterThanOrEqual(0);
+    expect(globs.indexOf("src/use-cases/*/policies/*.ts")).toBeLessThan(globs.indexOf("src/use-cases/*/*.ts"));
+  });
+
+  it("a policy-named class in the interactor dir fails", () => {
+    const root = templateWith(
+      "src/use-cases/greetings/farewell-renderer.ts",
+      "export class FarewellRenderer {\n  render(): string {\n    return \"bye\";\n  }\n}\n",
+    );
+    expect(ca23Only(root)).toEqual([["CA-23", "src/use-cases/greetings/farewell-renderer.ts", "FarewellRenderer"]]);
+  });
+
+  it("an interactor-named class in policies/ fails", () => {
+    const root = templateWith(
+      "src/use-cases/greetings/policies/create-farewell.ts",
+      "export class CreateFarewell {\n  execute(): string {\n    return \"bye\";\n  }\n}\n",
+    );
+    expect(ca23Only(root)).toEqual([["CA-23", "src/use-cases/greetings/policies/create-farewell.ts", "CreateFarewell"]]);
+  });
+
+  it("the category word is not a role noun: *Policy in policies/ fails", () => {
+    const root = templateWith(
+      "src/use-cases/greetings/policies/farewell-policy.ts",
+      "export class FarewellPolicy {\n  render(): string {\n    return \"bye\";\n  }\n}\n",
+    );
+    expect(ca23Only(root)).toEqual([["CA-23", "src/use-cases/greetings/policies/farewell-policy.ts", "FarewellPolicy"]]);
   });
 });
