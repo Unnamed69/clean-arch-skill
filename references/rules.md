@@ -9,7 +9,9 @@ Provenance: `R1…R10` are the rules of the chat-v2 refactor (plan `260920-1535-
 the vibe-coded smell list); `L` is a `docs/lessons-learned.md` entry. R5–R10 were each found by a
 review AFTER the refactor was declared done — this rulebook exists so they land on day one. `D`
 marks the chat-v2 `domain/rules` dissolution (commit `5b52b9a1`): CA-20, CA-21, the CA-17 tripwire
-correction and the move-aware hygiene bullets come from it.
+correction and the move-aware hygiene bullets come from it. `R12` marks the chat-v2
+infrastructure-root cleanup (commit `d696e3c3`): CA-22 and the CA-17 relocation of triggers to
+`interfaces/` come from it.
 
 ## Layer map (rings)
 
@@ -28,8 +30,9 @@ use_cases        ring 2  <feature>/ (interactors + the pure pipeline policies th
 interfaces       infrastructure            ring 3, SIBLINGS: neither imports the other
  (handlers,       ├ providers/     open a service, own lifecycle, sole readers of settings + SDKs
   guards,         ├ repositories/  implement ports over providers; build port records
-  mappers)        ├ <generated>/   generated query code (sibling of providers)
-                  └ drivers        timers / schedulers / queue consumers calling inward
+  mappers,        └ <generated>/   generated query code (sibling of providers)
+  <trigger>/      (+ the settings module; nothing else — CA-22)
+   timers / queue consumers calling inward)
   ↑              ↑
 bootstrap        ring 4  composition root: wire() + Container(start/aclose) + Server
   ↑
@@ -43,7 +46,7 @@ Directory names are the contract: every check discovers code by ring directory
 
 | Class | Meaning | Rules |
 |---|---|---|
-| S1 structural | wrong dependency direction or hidden wiring; spreads with every copy | CA-01 CA-02 CA-07 CA-09 CA-15 CA-16 CA-21 |
+| S1 structural | wrong dependency direction or hidden wiring; spreads with every copy | CA-01 CA-02 CA-07 CA-09 CA-15 CA-16 CA-21 CA-22 |
 | S2 silent-corruption | turns a mis-wire into a wrong value instead of a crash | CA-10 CA-11 CA-12 CA-13 CA-14 |
 | S3 shape | makes code untestable or unreviewable, no wrong value yet | CA-03 CA-04 CA-05 CA-06 CA-08 CA-17 CA-20 |
 | S4 recommended | adopt when the project has the trigger (SQL, test-support helpers) | CA-18 CA-19 |
@@ -68,11 +71,12 @@ Directory names are the contract: every check discovers code by ring directory
 | CA-14 | probe-through-ports | **R7** | AST |
 | CA-15 | composition-root-wires | **R8** | AST |
 | CA-16 | handlers-take-interactors | **R9** | import-contract |
-| CA-17 | drivers-outside-use-cases | **R10** | AST |
+| CA-17 | triggers-outside-use-cases | **R10**, R12 | AST |
 | CA-18 | queries-outside-code (recommended) | plan-2 §4.3 | grep/AST |
 | CA-19 | support-helpers-typechecked (recommended) | L (P3 drift) | type-check |
 | CA-20 | domain-holds-enterprise-knowledge | **D** | review (CA-02 catches its loudest symptom) |
 | CA-21 | adapters-take-data-not-policy | **D** | import-contract |
+| CA-22 | infrastructure-holds-only-adapters | **R12** | directory scan |
 
 ---
 
@@ -213,19 +217,19 @@ Directory names are the contract: every check discovers code by ring directory
 
 ## CA-16 handlers-take-interactors
 
-- **Rule:** a handler/controller depends on interactors (use cases), never on a port. A driver it merely triggers (scheduler, queue) is allowed.
+- **Rule:** a handler/controller depends on interactors (use cases), never on a port. Handing work to a trigger (a timer or queue consumer in `interfaces/<trigger>/`, CA-17) is allowed.
 - **Why:** R9. `InternalHandler(scheduler, search_index, guard)` probed the port inline: transport knew the port shape, any admin action could mutate the index bypassing the application layer, and its test double was a whole five-method port. The layers contract could not see it — ports live inside `use_cases`, which interfaces may import.
 - **Smell:** a port type in a handler constructor; policy (`try/except` + health branch) in a handler method whose only job is a status code.
 - **Fix:** add the missing interactor (`CheckIndexReadiness.execute() -> bool`); the handler maps its answer to a status.
 - **Tripwire:** import-contract — `interfaces` forbidden from importing `use_cases/ports` DIRECTLY (indirect via an interactor allowed — that is the design).
 - **Scope:** `interfaces/`. Composition root exempt by definition.
 
-## CA-17 drivers-outside-use-cases
+## CA-17 triggers-outside-use-cases
 
-- **Rule:** a use case is invoked; it never decides when it runs. Timers, schedulers, polling loops and queue consumers are drivers in `infrastructure/` that call the interactor inward.
-- **Why:** R10. `IndexScheduler._loop` (`while True` + sleep) lived in `use_cases/`; the file was already named `index_sweep_coordinator` while the class was `IndexScheduler` — the mismatch was the finding. Fix was a SPLIT (timer out, guard/policy in), not a move: a wholesale move breaks CA-01 because a handler calls the policy half.
+- **Rule:** a use case is invoked; it never decides when it runs. Timers, schedulers, polling loops and queue consumers are TRIGGERS: driving adapters in `interfaces/<trigger>/` (e.g. `interfaces/scheduling/`) that call the interactor inward, like a handler.
+- **Why:** R10. `IndexScheduler._loop` (`while True` + sleep) lived in `use_cases/`; the file was already named `index_sweep_coordinator` while the class was `IndexScheduler` — the mismatch was the finding. Fix was a SPLIT (timer out, guard/policy in), not a move: a wholesale move breaks CA-01 because a handler calls the policy half. R12: the split-out timer first landed as `PeriodicSweepDriver` at the `infrastructure/` root, beside providers and repositories. That is the wrong side: a timer that invokes a use case is an entry point (driving adapter), the same kind of thing as an HTTP handler; providers and repositories are driven adapters. It moved to `interfaces/scheduling/index_sweep_timer.py` as `IndexSweepTimer`. The `*Driver` name was wrong too — "driver" already means a DB/SDK client.
 - **Smell:** unbounded loop, `sleep(interval)`, ticker, cron parsing, or task cancellation in `use_cases/`; a class whose name says "scheduler" while its file says "coordinator".
-- **Fix:** `PeriodicXDriver` in infrastructure owns start/stop/loop/interval and calls `tick()`; interval config moves to the driver; the interactor keeps the one-at-a-time guard and results.
+- **Fix:** a `<Thing>Timer` (or `<Thing>Consumer`) in `interfaces/scheduling/` (or `interfaces/<trigger>/`) owns start/stop/loop/interval and calls `tick()`; it is started/stopped by the server lifespan, not `Container.start()`; interval config moves to the timer; the interactor keeps the one-at-a-time guard and results. Avoid `*Scheduler` (the name that hid the policy/timer mix), `*Driver` (means a DB/SDK client) and names colliding with interactor methods (`trigger()`).
 - **Tripwire:** AST — an infinite-loop form (`while True`, `for {}`, `while (true)`/`for (;;)`) under `use_cases/` whose body WAITS ON THE CLOCK OR THE WORLD (awaits, sleeps, reads a ticker/timer, blocks on a channel/select), plus `setInterval` anywhere there. A `break` or `return` does NOT exempt a loop: a daemon that breaks on a stop flag is still a daemon. A synchronous infinite-form loop with no wait (a greedy match/scan loop) is a parse loop and stays legal, as does bounded retry backoff (`for attempt in range(n)` + sleep) inside one operation. D: the first version exempted any loop with its own `break`, which a packet agent then generalised; it let exactly the shape this rule exists for through.
 - **Scope:** `use_cases/`.
 
@@ -258,12 +262,21 @@ Directory names are the contract: every check discovers code by ring directory
 
 ## CA-21 adapters-take-data-not-policy
 
-- **Rule:** providers and repositories import from `use_cases` only the contract: `ports/`, `dto/`, `errors`, `config`. They never import an interactor or a policy module. The interactor computes WHAT to ask (terms, filters, limits, ids) and passes it as data through the port; the adapter decides only HOW to ask its backend. Drivers (CA-17) are the one exception: they exist to call an interactor inward.
+- **Rule:** providers and repositories import from `use_cases` only the contract: `ports/`, `dto/`, `errors`, `config`. They never import an interactor or a policy module. The interactor computes WHAT to ask (terms, filters, limits, ids) and passes it as data through the port; the adapter decides only HOW to ask its backend. No exception: triggers that call interactors live in `interfaces/` (CA-17), and nothing else lives in `infrastructure/` (CA-22).
 - **Why:** D. chat-v2's OpenSearch lane-query builder was constructed with `QueryTermExtractor` (retrieval policy) and called it itself, and imported `RrfFuser` for lane-name constants. The layers contract allowed both (infrastructure sits above use cases), so "which terms does retrieval search for" was decided inside an adapter, invisible to the use case and its tests. Fix: a named `LaneTerms` record in the port module; `RetrieveObjects` computes it; the builder's constructor lost the collaborator.
 - **Smell:** an adapter constructor taking a use-case class; an adapter import of `use_cases/<feature>/…`; an adapter reading constants off a policy class.
 - **Fix:** add a named record for the computed inputs beside the port (CA-11), compute it in the interactor, pass it through the port method; move shared constants to a domain vocabulary module (CA-20).
 - **Tripwire:** import-contract — `infrastructure/providers` and `infrastructure/repositories` may import `use_cases` only through `ports`, `dto`, `errors`, `config` (direct imports; the check scans the directory).
-- **Scope:** `infrastructure/providers/`, `infrastructure/repositories/`. Drivers exempt.
+- **Scope:** all hand-written `infrastructure/` — by CA-22 that is `providers/` + `repositories/` (the settings module imports no use case).
+
+## CA-22 infrastructure-holds-only-adapters
+
+- **Rule:** every hand-written source file under `infrastructure/` lives in `providers/`, `repositories/` or the generated-code dir, or is the settings module (plus the package init). Nothing sits loose at the infrastructure root.
+- **Why:** R12. Every import contract on infrastructure is scoped to `providers/` or `repositories/` (CA-07, CA-08, CA-21), so a module at the root sits outside all of them. chat-v2 had three hiding there: `EnvSyncFlag` (read Settings outside a provider), the sweep timer (a trigger, CA-17), and `RetrievalLogWriter`, whose docstring said it sat at the root BECAUSE providers may not import repositories — an escape hatch. The writer became a provider (`providers/write_behind/`) depending on its own consumer-owned `RetrievalLogSink` Protocol, which the Postgres repository satisfies structurally; the trace→row mapping moved into the repository.
+- **Smell:** a module at the infrastructure root; a docstring explaining why a file sits outside providers/repositories; a provider that "needs a repository".
+- **Fix:** owns a lifecycle or wraps an SDK → `providers/`; implements a port over a provider → `repositories/`; triggers a use case → `interfaces/<trigger>/` (CA-17); a provider needing a repository's capability → a narrow Protocol owned by the provider, satisfied structurally by the repository, wired in bootstrap — never an import of the repository; generated code → register the generated dir (RP-6).
+- **Tripwire:** directory scan — every hand-written source file under `infrastructure/` matches `providers/**`, `repositories/**`, a generated dir, the settings module or the package init.
+- **Scope:** `infrastructure/`.
 
 ---
 
@@ -277,3 +290,4 @@ Directory names are the contract: every check discovers code by ring directory
 - Allow-lists default to empty; each entry carries a reason + owner; an entry that no longer matches anything fails ("delete this exception").
 - **Moves change what a directory-scoped tripwire sees — in both directions.** Code moved INTO a scanned ring can trip a check that never saw it (chat-v2: a synchronous parse loop moved into `use_cases/` tripped CA-17). Code moved OUT of a scanned ring silently leaves the check (chat-v2: the corpus builder, the main composer of object ids, left `domain/` and the id-grammar check would have scanned nothing it cared about). For every move, list the directory-scoped checks on both sides; widen a scope when its main target leaves it.
 - **A tripwire that fires on a move is a finding, not an obstacle.** Never narrow a check to exempt the moved code. If the check is wrong, sharpen it toward the real shape and prove on a probe file that it still fails on the original offender AND on the closest evasion (CA-17: a daemon with a `break`). A delegated agent must stop and report instead of editing the check.
+- **A docstring that justifies a file's location is a finding.** "Sits here because X may not import Y" means the file found a gap between contracts (CA-22: `RetrievalLogWriter` at the infrastructure root). Close the gap; do not document it.

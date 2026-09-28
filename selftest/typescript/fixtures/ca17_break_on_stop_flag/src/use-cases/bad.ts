@@ -1,7 +1,7 @@
 /**
  * CA-17 D correction: a `break` on a stop flag no longer exempts an infinite-form loop whose body
  * waits — a daemon that stops eventually is still a daemon; the timer/wait belongs to a
- * *Driver in infrastructure/, not to a use case.
+ * *Timer in interfaces/scheduling/, not to a use case.
  */
 export class PollingDaemon {
   async run(stopRequested: () => boolean): Promise<void> {

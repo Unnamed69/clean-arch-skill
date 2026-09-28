@@ -55,6 +55,7 @@ Walk the code for each smell below; record `file:line` → rule id in the plan.
 | A third-party library (NLP, ML, parsing) imported by a "pure" domain class | CA-02, CA-20 |
 | An adapter constructed with a use-case class, or reading constants off an algorithm class | CA-21, CA-20 |
 | A stateless helper reached through an injected service instance | CA-03 |
+| A module loose at the infrastructure root, or a docstring explaining why a file sits outside providers/repositories | CA-22, CA-17 |
 
 Done when: every hit is listed with a rule id and the step that fixes it.
 
@@ -101,7 +102,8 @@ Done when: CA-07/08 baseline entries = 0; import contract passes with no cache; 
 2. Null Object per switchable port; flag read once in `wire()` (CA-13).
 3. Direct port reads + a conformance test per port (CA-12).
 4. Handlers take interactors; missing interactors created (CA-16).
-5. Drivers split out of use cases; interval config to the driver (CA-17).
+5. Triggers split out of use cases into `interfaces/<trigger>/` as `<Thing>Timer`/`<Thing>Consumer`, started by the server lifespan; interval config to the timer (CA-17).
+6. Nothing loose at the infrastructure root: each module goes to `providers/`, `repositories/` or `interfaces/<trigger>/`; a provider that needs a repository gets a narrow Protocol it owns instead of the import (CA-22).
 
 Done when: all remaining non-S4 baseline entries = 0; gate green.
 
@@ -136,9 +138,10 @@ Each line cost chat-v2 a re-plan or a re-review.
 - **Error class in the provider module.** Repositories needing to catch it imported the driver transitively; two parallel agents hit the same wall. → Driver-free error module from the first provider.
 - **Tripwire with a latent hole.** CA-14's guard collected only interface methods, not data members — a false positive waiting. → Assert guard-set contents; mutation-verify.
 - **Integration-only helper drifted for three packets.** → CA-19 check, and run integration tests in the packet that changes a signature.
-- **Name/file mismatch ignored for two refactors.** `IndexScheduler` in `index_sweep_coordinator.py` hid a driver in a use case. → Treat a class/file name mismatch as a survey finding.
+- **Name/file mismatch ignored for two refactors.** `IndexScheduler` in `index_sweep_coordinator.py` hid a timer in a use case. → Treat a class/file name mismatch as a survey finding.
 - **Stale cached import check.** A cached `lint-imports` reported "kept" for a changed file. → Run import contracts with no cache in the suite.
 - **Relocate vs split.** Moving the scheduler class whole would have broken CA-01 (a handler calls its policy half). → When a class straddles rings, split along the seam; move only the outer half.
 - **"Pure" used as the test for domain.** The layer map said "domain = entities + rules (pure)", so 11 of 13 `domain/rules/` classes were one feature's pipeline, and that hid an NLP library in the core, an adapter importing policy, and lane names owned by an algorithm. → CA-20's question ("true without this service?") from step 1; no `rules/` grab-bag directory.
 - **Deny-list for the core.** `lingua` passed a forbidden-modules contract nobody had updated. → CA-02 as an allow-list.
+- **Timer parked at the infrastructure root.** The split-out sweep timer landed as `PeriodicSweepDriver` beside providers and repositories, where no import contract looked; two more modules hid there, one with a docstring explaining it sat there because providers may not import repositories. → Triggers go to `interfaces/<trigger>/` (CA-17); infrastructure holds only adapters (CA-22).
 - **A tripwire's own escape hatch.** CA-17 exempted loops with a `break`; a packet agent widened the same hole in a project. → Tripwires flag the shape (waits on the clock), never "has a way out"; probe the closest evasion when rewriting one.

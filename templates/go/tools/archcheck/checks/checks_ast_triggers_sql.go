@@ -33,9 +33,9 @@ func scanInfiniteLoopsAndTickers(c *Ctx, files []*FileInfo) []Finding {
 				}
 				pos := c.FSet.Position(node.Pos())
 				findings = append(findings, Finding{
-					RuleID: "CA-17", Name: "drivers-outside-use-cases", Path: f.Rel, Line: pos.Line,
+					RuleID: "CA-17", Name: "triggers-outside-use-cases", Path: f.Rel, Line: pos.Line,
 					What:   "for {} that waits on the clock or the world (a daemon loop, break-on-stop-flag included)",
-					Fix:    "put the loop behind a driver in infrastructure/ that calls the interactor inward",
+					Fix:    "put the loop behind a *Timer in interfaces/scheduling/ that calls the interactor inward",
 					Symbol: f.Rel,
 				})
 			case *ast.CallExpr:
@@ -44,9 +44,9 @@ func scanInfiniteLoopsAndTickers(c *Ctx, files []*FileInfo) []Finding {
 						(sel.Sel.Name == "Tick" || sel.Sel.Name == "NewTicker") {
 						pos := c.FSet.Position(node.Pos())
 						findings = append(findings, Finding{
-							RuleID: "CA-17", Name: "drivers-outside-use-cases", Path: f.Rel, Line: pos.Line,
+							RuleID: "CA-17", Name: "triggers-outside-use-cases", Path: f.Rel, Line: pos.Line,
 							What:   fmt.Sprintf("time.%s(...) call", sel.Sel.Name),
-							Fix:    "the ticker belongs to a PeriodicXDriver in infrastructure/, calling the interactor's tick()",
+							Fix:    "the ticker belongs to a PeriodicXTimer in interfaces/scheduling/, calling the interactor's Tick()",
 							Symbol: "time." + sel.Sel.Name,
 						})
 					}

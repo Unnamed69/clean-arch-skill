@@ -4,7 +4,7 @@ export interface OkDto {
 
 /**
  * CA-17: a synchronous infinite-form loop with no wait (a greedy match/scan loop) stays legal
- * regardless of whether it has a `break` — it is a parse loop, not a driver.
+ * regardless of whether it has a `break` — it is a parse loop, not a trigger.
  */
 export class TokenScanner {
   scan(input: string): number {

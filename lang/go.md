@@ -15,8 +15,8 @@ Go package names cannot contain `_` or `-`, so ring directory names are single l
 | utils | `internal/utils/` | stdlib only, one category per file |
 | domain | `internal/domain/entities/`, `internal/domain/identity/` | what stays true without this service (CA-20); no `rules/` grab-bag |
 | usecases | `internal/usecases/<feature>/`, `internal/usecases/ports/`, `internal/usecases/dto/` | a feature package holds its interactors + the pure policies they compose; cross-cutting interactors at the root; ports own the records crossing them |
-| interfaces | `internal/interfaces/http/handlers/` (or `cli/`, `grpc/`…) | sibling of infrastructure |
-| infrastructure | `internal/infrastructure/providers/`, `internal/infrastructure/repositories/` | sibling of interfaces |
+| interfaces | `internal/interfaces/http/handlers/` (or `cli/`, `grpc/`…), `internal/interfaces/scheduling/` (triggers: `<Thing>Timer`/`<Thing>Consumer`) | sibling of infrastructure; every driving adapter, triggers included (CA-17) |
+| infrastructure | `internal/infrastructure/providers/`, `internal/infrastructure/repositories/`, generated dirs, the settings file | sibling of interfaces; nothing else lives here (CA-22) |
 | bootstrap | `internal/bootstrap/` | `wire.go` (`ContainerBuilder.Wire()`) + `Container` (`Start`/`Close`) + `Server` |
 | main | `cmd/<app>/main.go` | entry point; the one free-function exemption besides `utils/` and constructors |
 
@@ -105,11 +105,12 @@ prefix-with-slash-boundary is the one matching rule needed).
 | CA-14 probe-through-ports | `CheckCA14` (name-based derived guard set) | `go test ./... -run 'TestArchitecture/CA-14'` |
 | CA-15 composition-root-wires | `CheckCA15` (Go form below) | `go test ./... -run 'TestArchitecture/CA-15'` |
 | CA-16 handlers-take-interactors | `CheckCA16` | `go test ./... -run 'TestArchitecture/CA-16'` |
-| CA-17 drivers-outside-use-cases | `CheckCA17` (Go form below) | `go test ./... -run 'TestArchitecture/CA-17'` |
+| CA-17 triggers-outside-use-cases | `CheckCA17` (Go form below) | `go test ./... -run 'TestArchitecture/CA-17'` |
 | CA-18 queries-outside-code (recommended) | `CheckCA18` — returns `nil` (n/a, never FAIL) unless `Config.QueriesDir` is set | `go test ./... -run 'TestArchitecture/CA-18'` |
 | CA-19 support-helpers-typechecked (recommended) | not a separate check — `go vet ./...` + `go build ./...` (which includes `internal/testsupport`, imported by the tests in `internal/usecases/<feature>` and `internal/bootstrap`) already fails on a fake's constructor-arity drift, since Go's compiler enforces argument counts/types at every call site, including test files | `go build ./... && go vet ./...` |
 | CA-20 domain-holds-enterprise-knowledge | review — list domain classes with their consumers | (no check function) |
 | CA-21 adapters-take-data-not-policy | `CheckCA21` (Go form below) | `go test ./... -run 'TestArchitecture/CA-21'` |
+| CA-22 infrastructure-holds-only-adapters | `CheckCA22` (Go form below) | `go test ./... -run 'TestArchitecture/CA-22'` |
 
 Everything else in `rules.md` for each rule (the "why", the smell, the full fix) is prose; the
 table above is the mechanical half only.
@@ -283,19 +284,36 @@ Two shapes, both scoped to `usecases/`:
 - `time.Tick(...)` / `time.NewTicker(...)` — package-qualified call, anywhere under `usecases/`
   (this shape is independent of the loop-body scan above; it fires even outside a `for {}`).
 
+Fix: the loop/ticker is a trigger — a driving adapter in `interfaces/<trigger>/` (e.g.
+`internal/interfaces/scheduling/`), named `<Thing>Timer` / `<Thing>Consumer`, owning start/stop/
+interval and calling the interactor's `Tick()` inward. Not a `*Driver` in `infrastructure/`: a
+loose file there sits outside every import contract (CA-22).
+
 ## CA-21 Go form
 
-Scope: `infrastructure/providers/` and `infrastructure/repositories/` (`Config.ProvidersDir`,
-`Config.RepositoriesDir`); every other `infrastructure/` file (a driver — CA-17's exception,
-exists to call an interactor inward) is exempt. For each import in scope that resolves to the
-`usecases` ring (`Ctx.RingOfImport`), it must match — by exact path or `/`-boundary prefix, same
-matching rule as RP-2's `thirdPartyAllowed` — one of four contract sub-packages: `Config.PortsDir`
+Scope: every file in the `infrastructure` ring. With CA-22 that is only `Config.ProvidersDir`,
+`Config.RepositoriesDir`, generated dirs (already excluded at load) and the settings file; there
+is no driver exemption any more — triggers live in `interfaces/<trigger>/`. For each import in
+scope that resolves to the `usecases` ring (`Ctx.RingOfImport`), it must match — by exact path or
+`/`-boundary prefix, same matching rule as RP-2's `thirdPartyAllowed` — one of four contract sub-packages: `Config.PortsDir`
 (`usecases/ports`), `Config.DtoDir` (`usecases/dto`), `Config.ErrorsDir` (`usecases/errors`),
 `Config.ConfigDir` (`usecases/config`). Any other `usecases` import (the root `usecases` package,
 a feature package under `usecases/<feature>/`, or any future sub-package outside the four) fails.
 `DtoDir`/`ErrorsDir`/`ConfigDir` need not exist on disk — the template ships none of the last two
 yet, so the check simply never matches that prefix; a project adopts them by creating the package
 at the configured path, no check-side change needed.
+
+## CA-22 Go form
+
+Every hand-written file in the `infrastructure` ring (`Ctx.FilesInRing`, so `_test.go` and
+generated dirs are already out) must sit under `Config.ProvidersDir/`, `Config.RepositoriesDir/`,
+a `Config.GeneratedDirs` entry, or be the settings module: `Config.SettingsPackage + "/settings.go"`
+(the same file CA-08 exempts), or any file directly in `Config.SettingsPackage` when that package
+is its own sub-directory rather than the infrastructure root. Anything else fails, one finding per
+file (line 1). Fix: move it — lifecycle/SDK → `providers/`, implements a port over a provider →
+`repositories/`, triggers a use case → `interfaces/<trigger>/`. D: chat-v2 had three loose files
+there, one explicitly to dodge "providers may not import repositories"; the fix was a provider
+depending on its own narrow interface that the repository satisfies structurally.
 
 ## Unlayered / smell-scan mode
 
@@ -454,10 +472,10 @@ S1→S4). Read-only; never writes except `--write-baseline`.
    downgrade because their equivalent patterns (`app.state`, `request.app`, `ctx.Value(key)` for
    Python; `app.locals`, `globalThis.x =` for TS) don't have as common a legitimate-use twin in
    those ecosystems' idiom.
-4. **Fixture-per-rule isolation set is 16 rules, not all 21** — matches the Python kit's ACTUAL
+4. **Fixture-per-rule isolation set is 17 rules, not all 22** — matches the Python kit's ACTUAL
    `MECHANICAL_FIXTURES` scope (12 rules: CA-01/03/05/06/09/10/11/12/13/15/16/17), not a
-   21-rule ideal neither reference kit reaches either. The Go kit adds CA-02, CA-07, CA-14, and
-   CA-21 on top of the Python set (verified each is cleanly isolable — no co-firing with CA-01 —
+   22-rule ideal neither reference kit reaches either. The Go kit adds CA-02, CA-07, CA-14,
+   CA-21 and CA-22 on top of the Python set (verified each is cleanly isolable — no co-firing with CA-01 —
    before adding); it omits CA-04 and CA-08 for the SAME reason the Python kit implicitly does: both
    inherently co-fire with CA-01 (CA-04: `usecases`→`infrastructure` is always also a CA-01 rank
    violation) or CA-08 (a disallowed-ring settings import is always ALSO an outward-rank import
@@ -491,7 +509,7 @@ against source:
   (a plain request-scoped value, not a service locator); this is what motivated Divergence #3
   above. Downgraded to REVIEW, not silenced.
 - 1× CA-17 (`time.NewTicker` in a websocket client's `writePump` goroutine) — borderline: a real
-  scheduling primitive outside any documented driver, but arguably already living in the "right"
+  scheduling primitive outside any documented trigger, but arguably already living in the "right"
   place for a codebase with no clean-arch ring structure at all; smell-scan mode cannot tell
   "infra-appropriate timer" from "business-logic timer masquerading as infra" without ring
   boundaries to compare against. Left as FAIL (a signal worth a human's ten seconds), message text

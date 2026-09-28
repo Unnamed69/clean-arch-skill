@@ -19,8 +19,8 @@ in the normal test suite.
 | utils | `<src>/utils/` | pure generic helpers, one category per file | stdlib |
 | domain | `<src>/domain/` | entities, rules | stdlib, utils<, allowed libs> |
 | use_cases | `<src>/use_cases/` | interactors; `ports/` (interfaces + records); `dto/`; `config`; `errors` | domain, utils |
-| interfaces | `<src>/interfaces/` | handlers, guards, error mappers | use_cases (not ports), domain, utils, <web framework> |
-| infrastructure | `<src>/infrastructure/` | `providers/`, `repositories/`, `<generated>/`, drivers | use_cases, domain, utils; SDKs in providers only |
+| interfaces | `<src>/interfaces/` | handlers, guards, error mappers; `<trigger>/` (e.g. `scheduling/`): timers / queue consumers calling inward | use_cases (not ports), domain, utils, <web framework> |
+| infrastructure | `<src>/infrastructure/` | `providers/`, `repositories/`, `<generated>/`, the settings module — nothing else | use_cases, domain, utils; SDKs in providers only |
 | bootstrap | `<src>/bootstrap/` | `wire()`, `Container` (start/aclose), `Server` | everything |
 | main | `<entry file>` | load settings once, run Server | bootstrap |
 
@@ -46,11 +46,12 @@ Ports live in `<src>/use_cases/ports/`. Null Objects live beside their port.
 | CA-14 probe-through-ports | composition root: lifecycle only, questions via ports |
 | CA-15 composition-root-wires | wire() opens nothing; Container.start() opens; aclose() reverses |
 | CA-16 handlers-take-interactors | handlers never import ports |
-| CA-17 drivers-outside-use-cases | loops that wait on the clock live in infrastructure, call inward; a `break` does not exempt |
+| CA-17 triggers-outside-use-cases | loops that wait on the clock are triggers in `interfaces/<trigger>/` (`<Thing>Timer`), call inward; a `break` does not exempt |
 | <CA-18 queries-outside-code> | <SQL only in `<queries dir>`, compiled by `<generator>`> |
 | <CA-19 support-helpers-typechecked> | <`<support dir>` type-checked in the unit suite> |
 | CA-20 domain-holds-enterprise-knowledge | domain = entities, value objects, id spellings; pipeline policy lives in `use_cases/<feature>/` |
 | CA-21 adapters-take-data-not-policy | providers/repositories import only use-case ports/dto/errors/config; the interactor passes WHAT, the adapter decides HOW |
+| CA-22 infrastructure-holds-only-adapters | infrastructure holds only `providers/`, `repositories/`, generated code and settings; nothing loose at its root |
 
 Full text, incidents and exemptions: the `clean-arch` skill, `references/rules.md`.
 
@@ -99,6 +100,6 @@ Append; do not rewrite existing content.
 - Ports (interfaces + the records crossing them) live in `<src>/use_cases/ports/`; Null Objects beside them.
 - Collaborators arrive through constructors; `wire()` in `<src>/bootstrap/` builds the graph and opens nothing.
 - Settings and SDK imports live only in `<src>/infrastructure/providers/`.
-- Handlers take use cases, never ports. Timers/loops are drivers in infrastructure.
+- Handlers take use cases, never ports. Timers/queue consumers are triggers in `<src>/interfaces/<trigger>/`; infrastructure holds only providers, repositories, generated code, settings.
 - New component in an existing ring: no config needed. New ring, new third-party lib in a restricted ring, or a tolerated exception: see "Registration points" in `docs/architecture.md`.
 ```

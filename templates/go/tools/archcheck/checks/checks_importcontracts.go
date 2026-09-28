@@ -215,15 +215,14 @@ func CheckCA08(c *Ctx) []Finding {
 	return findings
 }
 
-// CA-21 adapters-take-data-not-policy: infrastructure/providers and infrastructure/repositories
+// CA-21 adapters-take-data-not-policy: infrastructure files (providers and repositories)
 // import from usecases only the contract — ports, dto, errors, config — never an interactor or a
 // policy module. The interactor computes WHAT to ask; the adapter decides only HOW to ask its
-// backend. Drivers (CA-17) are exempt: they live under infrastructure/ but outside providers/ and
-// repositories/, so they never enter this scan.
+// backend. Scope is every infrastructure file: CA-22 keeps anything but providers, repositories,
+// generated code and the settings module out of infrastructure/, and triggers that call an
+// interactor inward live in interfaces/<trigger>/.
 func CheckCA21(c *Ctx) []Finding {
 	var findings []Finding
-	providersPrefix := c.Config.SrcRoot + "/" + c.Config.ProvidersDir + "/"
-	repositoriesPrefix := c.Config.SrcRoot + "/" + c.Config.RepositoriesDir + "/"
 	allowed := []string{
 		c.ModulePath + "/" + c.Config.SrcRoot + "/" + c.Config.PortsDir,
 		c.ModulePath + "/" + c.Config.SrcRoot + "/" + c.Config.DtoDir,
@@ -233,9 +232,6 @@ func CheckCA21(c *Ctx) []Finding {
 	for _, f := range c.Files() {
 		if f.Ring != "infrastructure" {
 			continue
-		}
-		if !strings.HasPrefix(f.Rel, providersPrefix) && !strings.HasPrefix(f.Rel, repositoriesPrefix) {
-			continue // a driver — CA-17's exception, exists to call an interactor inward
 		}
 		for _, imp := range f.Imports {
 			if c.RingOfImport(imp.Path) != "usecases" {

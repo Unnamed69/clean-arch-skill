@@ -11,7 +11,7 @@ export class Thing {
 
   async run(): Promise<void> {
     while (true) {
-      // unbounded scheduling loop outside any driver, and the body waits (CA-17 shape)
+      // unbounded scheduling loop outside any timer, and the body waits (CA-17 shape)
       await Promise.resolve();
     }
   }

@@ -1010,7 +1010,7 @@ def check_ca_16(ctx: Ctx) -> list[Finding]:
 
 
 # =====================================================================================
-# CA-17 drivers-outside-use-cases
+# CA-17 triggers-outside-use-cases
 # =====================================================================================
 
 
@@ -1087,11 +1087,12 @@ def check_ca_17(ctx: Ctx) -> list[Finding]:
                 findings.append(
                     Finding(
                         "CA-17",
-                        "drivers-outside-use-cases",
+                        "triggers-outside-use-cases",
                         ctx.relpath(path),
                         node.lineno,
                         lines[node.lineno - 1].strip(),
-                        "move the loop to a *Driver in infrastructure/ that calls the interactor inward",
+                        "move the loop to a <Thing>Timer in interfaces/scheduling/ that calls the "
+                        "interactor inward",
                         symbol=path.stem,
                     )
                 )
@@ -1156,8 +1157,8 @@ _CA21_ALLOWED_USE_CASES_SUBMODULES = ("ports", "dto", "errors", "config")
 
 def check_ca_21(ctx: Ctx) -> list[Finding]:
     """Providers and repositories may import from `use_cases` only its contract modules — never
-    an interactor or a policy module (rules.md CA-21). Drivers are exempt by construction: this
-    scans only `providers_dir`/`repositories_dir`, never the rest of `infrastructure/`."""
+    an interactor or a policy module (rules.md CA-21). Scans `providers_dir`/`repositories_dir`,
+    which CA-22 makes the whole of hand-written `infrastructure/` (settings module aside)."""
     findings = []
     providers_prefix = ctx.config.providers_dir + "/"
     repositories_prefix = ctx.config.repositories_dir + "/"
@@ -1189,6 +1190,57 @@ def check_ca_21(ctx: Ctx) -> list[Finding]:
                     symbol=path.stem,
                 )
             )
+    return findings
+
+
+# =====================================================================================
+# CA-22 infrastructure-holds-only-adapters
+# =====================================================================================
+
+
+def _ca22_allowed_prefixes(ctx: Ctx) -> tuple[set[str], list[str]]:
+    """(exact files, directory prefixes) a hand-written file under `infrastructure/` may sit at,
+    relative to `src_root`: the ring's own package init, the settings module (file or package),
+    `providers_dir/`, `repositories_dir/`, and any generated dir (already dropped by `py_files`)."""
+    infra = ctx.config.arch_rings["infrastructure"]["path"]
+    exact = {f"{infra}/__init__.py"}
+    prefixes = [ctx.config.providers_dir + "/", ctx.config.repositories_dir + "/"]
+    prefixes += [d.rstrip("/") + "/" for d in ctx.config.generated_dirs]
+    root = ctx.config.root_package
+    settings = ctx.config.settings_module
+    if settings.startswith(root + "."):
+        settings_rel = settings[len(root) + 1 :].replace(".", "/")
+        exact.add(settings_rel + ".py")
+        prefixes.append(settings_rel + "/")
+    return exact, prefixes
+
+
+def check_ca_22(ctx: Ctx) -> list[Finding]:
+    """Every hand-written module under `infrastructure/` lives in providers/, repositories/, a
+    generated dir, or is the settings module (rules.md CA-22). A loose module anywhere else sits
+    outside every import contract that scopes those subdirectories (CA-07, CA-08, CA-21)."""
+    findings = []
+    exact, prefixes = _ca22_allowed_prefixes(ctx)
+    for path in ctx.py_files():
+        if ctx.ring_of_path(path) != "infrastructure":
+            continue
+        rel = path.relative_to(ctx.src_root).as_posix()
+        if rel in exact or any(rel.startswith(p) for p in prefixes):
+            continue
+        findings.append(
+            Finding(
+                "CA-22",
+                "infrastructure-holds-only-adapters",
+                ctx.relpath(path),
+                1,
+                f"`{rel}` sits outside providers/, repositories/, generated code and settings",
+                "lifecycle/SDK -> providers/; implements a port over a provider -> repositories/; "
+                "triggers a use case -> interfaces/<trigger>/; needs a repository from a provider -> "
+                "a narrow Protocol the provider owns, wired in bootstrap; generated code -> "
+                "Config.generated_dirs (RP-6)",
+                symbol=path.stem,
+            )
+        )
     return findings
 
 
@@ -1278,6 +1330,7 @@ MECHANICAL_CHECKS = {
     "CA-17": check_ca_17,
     "CA-18": check_ca_18,  # returns None (n/a) when not adopted
     "CA-21": check_ca_21,
+    "CA-22": check_ca_22,
 }
 
 SEVERITY = {
@@ -1302,6 +1355,7 @@ SEVERITY = {
     "CA-19": "S4",
     "CA-20": "S3",  # review-only (rules.md); no mechanical check, kept here for report ranking
     "CA-21": "S1",
+    "CA-22": "S1",
     "RP-1": "S1",
     "RP-3": "S1",
     "RP-4": "S1",
@@ -1399,11 +1453,11 @@ def _smell_scan(ctx: Ctx) -> list[Finding]:
                 findings.append(
                     Finding(
                         "CA-17",
-                        "drivers-outside-use-cases",
+                        "triggers-outside-use-cases",
                         ctx.relpath(path),
                         node.lineno,
                         lines[node.lineno - 1].strip(),
-                        "put the loop behind a driver class that calls the logic inward",
+                        "put the loop in a <Thing>Timer trigger class that calls the logic inward",
                         symbol=path.stem,
                     )
                 )

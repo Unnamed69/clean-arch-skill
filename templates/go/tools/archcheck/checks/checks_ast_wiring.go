@@ -124,5 +124,6 @@ func CheckCA15(c *Ctx) []Finding {
 	return findings
 }
 
-// CA-17 drivers-outside-use-cases (Go form): an infinite `for {}` loop with no `break`/`return`
-// of its own, or a `time.Tick`/`time.NewTicker` call, under usecases/.
+// CA-17 triggers-outside-use-cases (Go form): an infinite `for {}` loop whose body waits on the
+// clock or the world (break-on-stop-flag included), or a `time.Tick`/`time.NewTicker` call, under
+// usecases/. Triggers are driving adapters in interfaces/<trigger>/ (e.g. interfaces/scheduling/).

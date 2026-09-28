@@ -76,6 +76,7 @@ MECHANICAL_FIXTURES = {
     "ca17_while_true": "CA-17",
     "ca17_daemon_break_on_stop_flag": "CA-17",
     "ca21_adapter_imports_policy": "CA-21",
+    "ca22_loose_infrastructure_module": "CA-22",
 }
 
 
@@ -100,6 +101,34 @@ def test_ca21_violation_names_file_and_line() -> None:
     assert finding.rule_id == "CA-21"
     assert finding.path.endswith("app/infrastructure/repositories/bad_repository.py")
     assert finding.line == 4  # the `from app.use_cases.policy import GreetingPolicy` line
+
+
+def test_ca22_violation_names_the_loose_module() -> None:
+    found = run_all(FIXTURES / "ca22_loose_infrastructure_module")
+    assert [(f.rule_id, f.path.split("app/", 1)[1]) for f in found] == [
+        ("CA-22", "infrastructure/sweep_timer.py")
+    ]
+
+
+def test_ca22_allows_settings_generated_code_and_triggers_in_interfaces(tmp_path: Path) -> None:
+    """The legal homes CA-22 names beside providers/repositories: the settings module, a
+    registered generated dir (RP-6), the ring's package init — and a trigger moved out to
+    `interfaces/scheduling/` is simply not CA-22's business."""
+    import shutil
+
+    root = tmp_path / "repo"
+    shutil.copytree(FIXTURES / "clean_ok", root)
+    infra = root / "app" / "infrastructure"
+    (infra / "__init__.py").write_text("")
+    (infra / "settings.py").write_text("class Settings:\n    def __init__(self) -> None:\n        self.x = 1\n")
+    (infra / "sqlc").mkdir()
+    (infra / "sqlc" / "queries.py").write_text("def generated_query() -> None:\n    return None\n")
+    timer = root / "app" / "interfaces" / "scheduling" / "sweep_timer.py"
+    timer.parent.mkdir(parents=True)
+    timer.write_text("class SweepTimer:\n    def __init__(self) -> None:\n        self._interval_s = 60.0\n")
+    assert run_all(root, Config(generated_dirs=["infrastructure/sqlc"])) == []
+    # the same generated file NOT registered as generated is a loose module (and a free function)
+    assert "CA-22" in rule_ids(run_all(root))
 
 
 def test_ring_discovery_scans_nested_feature_folders(tmp_path: Path) -> None:

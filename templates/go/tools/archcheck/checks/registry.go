@@ -29,6 +29,7 @@ var MechanicalChecks = map[string]func(*Ctx) []Finding{
 	"CA-17": CheckCA17,
 	"CA-18": CheckCA18,
 	"CA-21": CheckCA21,
+	"CA-22": CheckCA22,
 }
 
 // RunMechanicalChecks runs every check in MechanicalChecks and returns rule id -> findings (nil

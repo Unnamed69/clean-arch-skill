@@ -14,8 +14,8 @@ just needs the two `Config` fields set once.
 | utils | `app/utils/` | stdlib only, one category per file |
 | domain | `app/domain/entities/`, `app/domain/identity/` | what stays true without this service (CA-20); no `rules/` grab-bag |
 | use_cases | `app/use_cases/<feature>/`, `app/use_cases/ports/`, `app/use_cases/dto/` | a feature folder holds its interactors + the pure policies they compose; cross-cutting interactors at the root; ports own the records crossing them |
-| interfaces | `app/interfaces/http/handlers/` (or `cli/`, `grpc/`…) | sibling of infrastructure |
-| infrastructure | `app/infrastructure/providers/`, `app/infrastructure/repositories/` | sibling of interfaces |
+| interfaces | `app/interfaces/http/handlers/` (or `cli/`, `grpc/`…); `app/interfaces/scheduling/` for timers / queue consumers (CA-17) | sibling of infrastructure; triggers are driving adapters like handlers |
+| infrastructure | `app/infrastructure/providers/`, `app/infrastructure/repositories/`, `app/infrastructure/settings.py` | sibling of interfaces; nothing else (CA-22) |
 | bootstrap | `app/bootstrap/` | `wire()` + `Container` + `Server` |
 | main | `app/main.py` | entry point; the one free-function exemption besides `utils/` |
 
@@ -71,11 +71,12 @@ project owns its copy after `init`).
 | CA-14 probe-through-ports | `check_ca_14` (the "guard-set still contains the original offender" regression belongs in a PROJECT-specific test once a project has a real offender to name — see `rules.md` Tripwire hygiene) | `pytest tests/architecture -k CA-14` |
 | CA-15 composition-root-wires | `check_ca_15` | `pytest tests/architecture -k CA-15` |
 | CA-16 handlers-take-interactors | `check_ca_16` | `pytest tests/architecture -k CA-16` |
-| CA-17 drivers-outside-use-cases | `check_ca_17` | `pytest tests/architecture -k CA-17` |
+| CA-17 triggers-outside-use-cases | `check_ca_17` (a `<Thing>Timer` in `app/interfaces/scheduling/` is outside its `use_cases/` scope) | `pytest tests/architecture -k CA-17` |
 | CA-18 queries-outside-code (recommended) | `check_ca_18` — returns `None` (n/a, never FAIL) unless `Config.queries_dir` is set | `pytest tests/architecture -k CA-18` |
 | CA-19 support-helpers-typechecked (recommended) | `test_ca_19_test_support_helpers_match_the_signatures_they_call` in `test_architecture.py` directly (needs mypy — NOT in `arch_checks.py`, which stays stdlib-only) | `mypy tests/support/` |
 | CA-20 domain-holds-enterprise-knowledge | review — list domain classes with their consumers; a class consumed by one feature only is a finding (no check function, no cheap mechanical proof) | n/a — inspect `app/domain/` by reading |
 | CA-21 adapters-take-data-not-policy | `check_ca_21` — providers/repositories may import `use_cases` only through `ports`/`dto`/`errors`/`config` | `pytest tests/architecture -k CA-21` |
+| CA-22 infrastructure-holds-only-adapters | `check_ca_22` — every `.py` under `app/infrastructure/` is in `Config.providers_dir`/`repositories_dir`/`generated_dirs`, is `Config.settings_module`, or is `infrastructure/__init__.py` | `pytest tests/architecture -k CA-22` |
 
 Everything else in `rules.md` for each rule (the "why", the smell, the full fix) is prose; the
 table above is the mechanical half only.

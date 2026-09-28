@@ -81,6 +81,8 @@ const MECHANICAL_FIXTURES: Record<string, string> = {
   // D correction: a break on a stop flag no longer exempts a loop whose body waits.
   ca17_break_on_stop_flag: "CA-17",
   ca21_adapter_imports_policy: "CA-21",
+  // A loose module at the infrastructure root (not providers/, repositories/, generated, settings).
+  ca22_loose_infrastructure_module: "CA-22",
 };
 
 describe("one fixture per mechanical rule yields exactly its rule id", () => {
@@ -93,6 +95,22 @@ describe("one fixture per mechanical rule yields exactly its rule id", () => {
       ).toEqual(new Set([expectedRule]));
     });
   }
+});
+
+it("CA-17 reports under the triggers-outside-use-cases slug, pointing at interfaces/scheduling/", () => {
+  const found = runAll(path.join(FIXTURES, "ca17_while_true"));
+  expect(found.length).toBeGreaterThan(0);
+  for (const f of found) {
+    expect(f.name).toBe("triggers-outside-use-cases");
+    expect(f.fix).toContain("interfaces/scheduling/");
+  }
+});
+
+it("CA-22 flags the loose infrastructure-root module and nothing else in the ring", () => {
+  const found = runAll(path.join(FIXTURES, "ca22_loose_infrastructure_module"));
+  expect(found.map((f) => [f.name, f.path])).toEqual([
+    ["infrastructure-holds-only-adapters", "src/infrastructure/retrieval-log-writer.ts"],
+  ]);
 });
 
 it("the clean fixture yields nothing", () => {

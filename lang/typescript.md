@@ -92,11 +92,12 @@ list. Criteria for what belongs on this list: `references/enforcement-and-hooks.
 | CA-14 probe-through-ports | `checkCA14` | `npx vitest run tests/architecture -t CA-14` |
 | CA-15 composition-root-wires | `checkCA15` | `npx vitest run tests/architecture -t CA-15` |
 | CA-16 handlers-take-interactors | `checkCA16` | `npx vitest run tests/architecture -t CA-16` |
-| CA-17 drivers-outside-use-cases | `checkCA17` (TS form below) | `npx vitest run tests/architecture -t CA-17` |
+| CA-17 triggers-outside-use-cases | `checkCA17` (TS form below) | `npx vitest run tests/architecture -t CA-17` |
 | CA-18 queries-outside-code (recommended) | `checkCA18` — returns `null` (n/a, never FAIL) unless `Config.queriesDir` is set | `npx vitest run tests/architecture -t CA-18` |
 | CA-19 support-helpers-typechecked (recommended) | not a separate check — `tsconfig.json` includes `tests/`, so `npm run typecheck` (`tsc --noEmit`) already fails on a support helper's signature drift. The compiler covers it, per `rules.md`'s own note for Go/TS. | `npm run typecheck` |
 | CA-20 domain-holds-enterprise-knowledge | review — list domain classes with their consumers (no check function) | — |
 | CA-21 adapters-take-data-not-policy | `checkCA21` (TS form below) | `npx vitest run tests/architecture -t CA-21` |
+| CA-22 infrastructure-holds-only-adapters | `checkCA22` (TS form below) | `npx vitest run tests/architecture -t CA-22` |
 
 Everything else in `rules.md` for each rule (the "why", the smell, the full fix) is prose; the
 table above is the mechanical half only.
@@ -235,19 +236,35 @@ into a nested function/lambda/closure body (a wait inside a callback the loop me
 is not the loop itself waiting) but DOES descend into a nested loop (it shares the outer loop's own
 synchronous control flow). A `break`/`return` inside no longer exempts a waiting loop — a daemon
 that breaks on a stop flag is still a daemon. A synchronous infinite-form loop with no wait (a
-greedy match/scan loop, `break` or not) stays legal: it is a parse loop, not a driver. D: the first
+greedy match/scan loop, `break` or not) stays legal: it is a parse loop, not a trigger. D: the first
 version exempted any loop with its own `break` (`_OwnBreakFinder`'s TS twin), which let exactly the
 break-on-stop-flag daemon shape through that this correction exists for.
 
+The fix is a trigger class in an entry-point ring: `interfaces/<trigger>/` (e.g.
+`src/interfaces/scheduling/reindex-timer.ts`), named `<Thing>Timer` / `<Thing>Consumer`, taking
+the interactor in its constructor and calling it inward — not a `*Driver` in `infrastructure/`
+(CA-22 rejects a loose module there).
+
 ## CA-21 in TypeScript form
 
-Scans `infrastructure/providers/` and `infrastructure/repositories/` (`Config.providersDir` /
-`repositoriesDir`) for a non-type-only import edge whose target resolves inside the `use-cases`
-ring. Legal only when the first path segment past `use-cases/` is `ports`, `dto`, `errors`, or
+Scans every file in the `infrastructure` ring for a non-type-only import edge whose target
+resolves inside the `use-cases` ring. Legal only when the first path segment past `use-cases/` is `ports`, `dto`, `errors`, or
 `config` (`CA21_ALLOWED_USE_CASES_MODULES`) — an interactor or a feature-folder policy module
-(`use-cases/<feature>/...`) fails. Drivers are exempt by construction: they live in
-`infrastructure/` outside both `providersDir` and `repositoriesDir`, so this check never scans
-them.
+(`use-cases/<feature>/...`) fails. No exemption: triggers live in `interfaces/<trigger>/`
+(CA-17), and CA-22 keeps everything else out of `infrastructure/`.
+
+## CA-22 in TypeScript form
+
+Every file `ctx.files()` puts in the `infrastructure` ring must sit under `Config.providersDir` or
+`Config.repositoriesDir`, under a `Config.generatedDirs` entry, or be `Config.settingsFile`
+(`src/infrastructure/env.ts`). The kit uses no `index.ts` barrels, so none is allowed; a project
+that wants one registers it as an RP-3 exception. Anything else — a `*-driver.ts`, a
+`retrieval-log-writer.ts`, a helper shared by two providers — fails: it sits outside every import
+contract keyed off those sub-dirs (CA-07, CA-21), and is the natural hiding place for an edge
+like "provider imports repository". Fix by what the module does: lifecycle/SDK → `providers/`;
+implements a port over a provider → `repositories/`; triggers a use case → `interfaces/<trigger>/`.
+A provider that needs something a repository offers declares its own narrow interface, which the
+repository satisfies structurally, instead of importing the repository.
 
 ## Unlayered / smell-scan mode — and a precision fix from auditing real code
 

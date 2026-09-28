@@ -1386,14 +1386,18 @@ export function checkCA16(ctx: Ctx): Finding[] {
 }
 
 // =====================================================================================
-// CA-17 drivers-outside-use-cases
+// CA-17 triggers-outside-use-cases
+//
+// Triggers (timers, schedulers, polling loops, queue consumers) are driving adapters: they live in
+// `interfaces/<trigger>/` (e.g. `interfaces/scheduling/`) as a `<Thing>Timer`/`<Thing>Consumer`
+// that calls the interactor inward — never in a use case, and never in `infrastructure/` (CA-22).
 //
 // D correction: the first version exempted an infinite-form loop that had its OWN `break`
 // (`_OwnBreakFinder`'s TS twin) — that let a daemon that breaks on a stop flag through unflagged.
 // The shape that actually matters is whether the loop WAITS ON THE CLOCK OR THE WORLD: `await`, or
 // a call to `setTimeout`/a callee named `sleep`/`delay`. A `break`/`return` inside no longer
 // exempts a waiting loop. A synchronous infinite-form loop with no wait (a greedy match/scan loop,
-// `break` or not) stays legal — it is a parse loop, not a driver. `bodyWaits` does not descend into
+// `break` or not) stays legal — it is a parse loop, not a trigger. `bodyWaits` does not descend into
 // nested function/lambda/closure bodies (a wait inside a callback passed to the loop is not the
 // LOOP waiting), but DOES descend into nested loops — those still run on the same synchronous
 // control flow as the outer one.
@@ -1466,11 +1470,11 @@ export function checkCA17(ctx: Ctx): Finding[] {
         findings.push(
           makeFinding(
             "CA-17",
-            "drivers-outside-use-cases",
+            "triggers-outside-use-cases",
             ctx.relPath(file),
             line,
             lines[line - 1]?.trim() ?? "",
-            "move the loop to a *Driver in infrastructure/ that calls the interactor inward",
+            "move the loop to a *Timer in interfaces/scheduling/ that calls the interactor inward",
             stem(file),
           ),
         );
@@ -1480,11 +1484,11 @@ export function checkCA17(ctx: Ctx): Finding[] {
         findings.push(
           makeFinding(
             "CA-17",
-            "drivers-outside-use-cases",
+            "triggers-outside-use-cases",
             ctx.relPath(file),
             line,
             lines[line - 1]?.trim() ?? "",
-            "move the timer to a *Driver in infrastructure/ that calls the interactor inward",
+            "move the timer to a *Timer in interfaces/scheduling/ that calls the interactor inward",
             stem(file),
           ),
         );
@@ -1541,13 +1545,13 @@ export function checkCA18(ctx: Ctx): Finding[] | null {
 // =====================================================================================
 // CA-21 adapters-take-data-not-policy
 //
-// D: `infrastructure/providers/` and `infrastructure/repositories/` may import from the use-cases
-// ring only its contract: `ports/`, `dto/`, `errors`, `config` (direct imports). An adapter that
+// D: the infrastructure ring (providers/, repositories/, and anything else in it) may import from
+// the use-cases ring only its contract: `ports/`, `dto/`, `errors`, `config` (direct imports). An adapter that
 // imports an interactor or a policy module (e.g. a feature folder under `use-cases/<feature>/`)
 // decides WHAT to ask its backend, which is the interactor's job — the interactor computes the
-// inputs and passes them through the port as data. Drivers (anything in `infrastructure/` outside
-// providers/ and repositories/, CA-17's exception) are exempt by definition: they exist to call an
-// interactor inward.
+// inputs and passes them through the port as data. No exemption: triggers that call an interactor
+// inward live in `interfaces/<trigger>/` (CA-17), and CA-22 keeps every other loose module out of
+// `infrastructure/`, so the whole ring is in scope.
 // =====================================================================================
 
 const CA21_ALLOWED_USE_CASES_MODULES = new Set(["ports", "dto", "errors", "config"]);
@@ -1563,11 +1567,8 @@ function isAllowedUseCasesImport(ctx: Ctx, targetRel: string): boolean {
 
 export function checkCA21(ctx: Ctx): Finding[] {
   const findings: Finding[] = [];
-  const providersPrefix = `${ctx.config.providersDir}/`;
-  const repositoriesPrefix = `${ctx.config.repositoriesDir}/`;
   for (const file of ctx.files()) {
-    const rel = toPosix(path.relative(ctx.srcRoot, file));
-    if (!rel.startsWith(providersPrefix) && !rel.startsWith(repositoriesPrefix)) continue;
+    if (ctx.ringOfPath(file) !== "infrastructure") continue;
     for (const edge of ctx.importEdges(file)) {
       if (edge.typeOnly || edge.resolvedRing !== "use-cases" || !edge.resolvedPath) continue;
       const targetRel = toPosix(path.relative(ctx.srcRoot, edge.resolvedPath));
@@ -1584,6 +1585,43 @@ export function checkCA21(ctx: Ctx): Finding[] {
         ),
       );
     }
+  }
+  return findings;
+}
+
+// =====================================================================================
+// CA-22 infrastructure-holds-only-adapters
+//
+// D: every hand-written file in the infrastructure ring sits under `providersDir`,
+// `repositoriesDir`, a `generatedDirs` entry, or IS `settingsFile`. A loose module anywhere else in
+// `infrastructure/` sits outside every import contract (CA-07, CA-21 key off those sub-dirs) — in
+// chat-v2 three hid there, one explicitly to dodge "providers may not import repositories" (fix:
+// the provider depends on its own narrow interface, which the repository satisfies structurally).
+// Triggers that call a use case belong in `interfaces/<trigger>/` (CA-17), not here.
+// =====================================================================================
+
+export function checkCA22(ctx: Ctx): Finding[] {
+  const findings: Finding[] = [];
+  const allowedPrefixes = [ctx.config.providersDir, ctx.config.repositoriesDir, ...ctx.config.generatedDirs].map(
+    (d) => `${d.replace(/\/$/, "")}/`,
+  );
+  const settingsFile = path.resolve(ctx.repoRoot, ctx.config.settingsFile);
+  for (const file of ctx.files()) {
+    if (ctx.ringOfPath(file) !== "infrastructure") continue;
+    if (path.resolve(file) === settingsFile) continue;
+    const rel = toPosix(path.relative(ctx.srcRoot, file));
+    if (allowedPrefixes.some((p) => rel.startsWith(p))) continue;
+    findings.push(
+      makeFinding(
+        "CA-22",
+        "infrastructure-holds-only-adapters",
+        ctx.relPath(file),
+        0,
+        `loose module in infrastructure/ outside ${ctx.config.providersDir}/ and ${ctx.config.repositoriesDir}/`,
+        "move it: lifecycle/SDK → providers/, implements a port over a provider → repositories/, triggers a use case → interfaces/<trigger>/",
+        stem(file),
+      ),
+    );
   }
   return findings;
 }
@@ -1681,6 +1719,7 @@ export const MECHANICAL_CHECKS: Record<string, (ctx: Ctx) => Finding[] | null> =
   "CA-17": checkCA17,
   "CA-18": checkCA18, // returns null (n/a) when not adopted
   "CA-21": checkCA21,
+  "CA-22": checkCA22,
 };
 
 export const SEVERITY: Record<string, string> = {
@@ -1704,6 +1743,7 @@ export const SEVERITY: Record<string, string> = {
   "CA-18": "S4",
   "CA-19": "S4",
   "CA-21": "S1",
+  "CA-22": "S1",
   "RP-1": "S1",
   "RP-3": "S1",
   "RP-4": "S1",
@@ -1833,11 +1873,11 @@ export function smellScan(ctx: Ctx): Finding[] {
         findings.push(
           makeFinding(
             "CA-17",
-            "drivers-outside-use-cases",
+            "triggers-outside-use-cases",
             ctx.relPath(file),
             line,
             lines[line - 1]?.trim() ?? "",
-            "put the loop behind a driver class that calls the logic inward",
+            "put the loop behind a timer class in an entry-point layer that calls the logic inward",
             stem(file),
           ),
         );
