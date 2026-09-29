@@ -68,6 +68,6 @@ Done when: decision recorded (including "tests only").
 
 ## Guardrails
 
-- Keep checks convention-based (ring directory globs). If a check would need per-component registration, redesign it; the only registration points are RP-1…RP-7 in `references/enforcement-and-hooks.md` (RP-7 = one placement row per KIND of file, CA-23).
+- Keep checks convention-based (ring directory globs). If a check would need per-component registration, redesign it; the only registration points are RP-1…RP-8 in `references/enforcement-and-hooks.md` (RP-7 = one placement row per KIND of file, CA-23; RP-8 = one `mechanism_dirs` entry per mechanism dir, CA-22).
 - Keep rule text in `references/rules.md` only; project docs carry ids + one line.
 - Behaviour changes found during a refactor go in the plan as numbered deviations, not silently into a refactor commit.

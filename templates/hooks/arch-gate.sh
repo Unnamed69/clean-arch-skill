@@ -16,7 +16,9 @@ set -euo pipefail
 # ---- set by the installer ------------------------------------------------------------------
 # Service dir, relative to THIS script's directory (script at <service>/scripts/ -> "..").
 SERVICE_DIR_FROM_SCRIPT=".."
-# The arch gate, run from the service dir. Must exit non-zero when red.
+# The arch gate, run from the service dir. Must exit non-zero when red. Project with its own
+# tripwires: its gate here; chain the kit audit only if the kit is vendored at a repo-relative
+# path (never ~/.claude/...) — otherwise the orchestrator runs the audit after every packet.
 GATE_CMD="uv run pytest tests/architecture -q -x --tb=short"
 # Changed paths (repo-root relative) that make the gate run. Extended regex.
 WATCH_REGEX='(\.py|/pyproject\.toml|/clean-arch\.json)$'

@@ -39,6 +39,8 @@ One row per KIND of file. It mirrors the `placements` manifest (CA-23) row for r
 | `<src>/interfaces/scheduling/*.<ext>` | timers / queue consumers calling inward | `*Timer`, `*Consumer` |
 | `<src>/infrastructure/providers/<tech>/*_provider.<ext>` | service lifecycle owner, sole SDK/settings reader | `*Provider` |
 | `<src>/infrastructure/repositories/<tech>/*_repository.<ext>` | port over a provider | `<Tech><Thing>Repository` |
+| <`<src>/infrastructure/<mechanism>/*.<ext>`> | <tech-agnostic mechanism (declared in `mechanism_dirs`, RP-8); stdlib-only; composed by repositories only> | <the mechanism + its sink Protocol (`WriteBehindBuffer`, `BatchSink`)> |
+| <`<src>/infrastructure/repositories/<mechanism>/*.<ext>`> | <adapter composing the mechanism: `<mechanism>_<thing>_repository` + `*_sink` adapting to a consumer-owned store Protocol> | <`<Mechanism><Thing>Repository`, `*Sink`, `*Store`> |
 | <…> | <…> | <…> |
 
 No row fits → STOP and ask. Never park a file at a package root and never widen a row.
@@ -68,7 +70,7 @@ No row fits → STOP and ask. Never park a file at a package root and never wide
 | <CA-19 support-helpers-typechecked> | <`<support dir>` type-checked in the unit suite> |
 | CA-20 domain-holds-enterprise-knowledge | domain = entities, value objects, id spellings; pipeline policy lives in `use_cases/<feature>/policies/` |
 | CA-21 adapters-take-data-not-policy | providers/repositories import only use-case ports/dto/errors/config; the interactor passes WHAT, the adapter decides HOW |
-| CA-22 infrastructure-holds-only-adapters | infrastructure holds only `providers/`, `repositories/`, generated code, declared mechanism dirs and settings; nothing loose at its root; a mechanism imports nothing first-party but `utils/` |
+| CA-22 infrastructure-holds-only-adapters | infrastructure holds only `providers/`, `repositories/`, generated code, declared mechanism dirs and settings; nothing loose at its root; a mechanism is stdlib-only (+ everywhere list), imports nothing first-party but `utils/`, and is composed by repositories only |
 | CA-23 placement-manifest | every source file matches one placement row (glob → role → type-name pattern); no `*Driver`/`*Scheduler` types; no dead rows |
 
 Full text, incidents and exemptions: the `clean-arch` skill, `references/rules.md`.
@@ -92,6 +94,7 @@ A new component inside an existing ring needs no config. Only these edits touch 
 | RP-5 | wiring module moved | `<arch test file>` `WIRING_MODULE` |
 | RP-6 | new generated dir | `<arch test file>` `GENERATED_DIRS` |
 | RP-7 | new kind of file | `<arch test file>` `placements` + "Where does new code go" above |
+| RP-8 | new mechanism dir | `<arch test config>` `mechanism_dirs` (strictly under `infrastructure/`, disjoint from providers/repositories/generated/settings) |
 
 ## Tolerated exceptions
 
@@ -120,7 +123,7 @@ When the service is nested (monorepo), also add ONE line to the repo-root `CLAUD
 ```markdown
 # <service> — agent rules (mandatory)
 
-<Language> service, Clean-Architecture rings. Source of truth: `docs/architecture.md` (rings, "Where does new code go", registration points). Rule ids `CA-xx` come from the `clean-arch` skill.
+<Language> service, Clean-Architecture rings. Source of truth: `docs/architecture.md` (rings, "Where does new code go", registration points). Rule ids `CA-xx` come from the `clean-arch` skill. <Bug shapes: `<lessons file>`.>
 
 ## Ring map (imports point inward only)
 - `<src>/utils/` (0, stdlib) → `<src>/domain/` (1) → `<src>/use_cases/` (2: `<feature>/` interactors, `<feature>/policies/` pure policies, `ports/`, `dto/`, `config`, `errors`)
@@ -133,7 +136,8 @@ When the service is nested (monorepo), also add ONE line to the repo-root `CLAUD
 - No row fits → STOP and ask the user. Never park a file at a package root, never add an exemption, never widen a check, contract or placement row.
 - A new kind of file needs a new docs row AND a new `placements` row in `<arch test file>`, in the same change.
 - A docstring/comment explaining why a file lives where it does is itself a finding — stop and report it.
-- Provider needs a repository's capability → a narrow interface owned by the provider, satisfied by the repository, wired in `<wiring module>`.
+- An adapter needing another store's capability → a narrow interface owned by the consumer, satisfied structurally by the concrete repository, wired in `<wiring module>` — never an import of it.
+- <Mechanism dirs (`<mechanism dirs>`): stdlib-only, composed by repositories only; a provider never imports one.>
 
 ## Naming
 - Handlers `*Handler`; triggers `*Timer` / `*Consumer` in `<src>/interfaces/scheduling/` (never `*Driver` / `*Scheduler`).
@@ -150,8 +154,12 @@ When the service is nested (monorepo), also add ONE line to the repo-root `CLAUD
 `<arch test command>` (also part of `<test command>`).
 - <Enforced by the Stop/SubagentStop hook (`scripts/arch-gate.sh`): you cannot finish while it is red.>
 - A tripwire fails → STOP and report it verbatim. Never narrow, skip or exempt it, and never edit the check to make your change pass.
+- <Audit: `<audit command>` (expect: <N/A list>, e.g. `N/A CA-18`, `N/A CA-23` when the manifest lives in a project test).>
+- Comments terse: what + params + load-bearing contract; no plan/revision/refactor-history citations.
 ```
 
-Before writing it, fill every `<…>`. Delete the hook line if the stop-gate was not installed, and
-drop rings the project does not have. Keep the file to 40 lines or fewer: it is loaded into every
+Before writing it, fill every `<…>`. Delete the hook line if the stop-gate was not installed, the
+audit line if the project runs the kit checks as its own arch test, the mechanism line if it has no
+mechanism dir, and drop rings the project does not have. An adopter that enforces its placement
+manifest in its own test sees `N/A CA-23` from the audit; expected — list it in the audit line. Keep the file to 40 lines or fewer: it is loaded into every
 agent turn.

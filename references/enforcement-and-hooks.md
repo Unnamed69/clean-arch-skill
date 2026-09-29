@@ -30,6 +30,7 @@ leaves code silently unchecked.
 | RP-5 | Wiring module renamed/moved (CA-15 scans it by path) | `WIRING_MODULE` constant in the arch test | `wiring module not found at <path>; update WIRING_MODULE (RP-5)` |
 | RP-6 | New generated-code directory | `GENERATED_DIRS` in the arch test | hand-written-code checks fire on the generated files (loud, obvious) |
 | RP-7 | A new KIND of file (no existing placement row fits), or a kind of file disappears (CA-23; only once the project has adopted a placement manifest) | the `placements` manifest in the arch test config, plus the matching row in `docs/architecture.md` "Where does new code go" | `<file> matches no placement row` / `placement row <glob> matches no file` |
+| RP-8 | A new tech-agnostic mechanism dir under `infrastructure/` (stdlib-only machinery composed by repositories, CA-22), or one moves/disappears | `mechanism_dirs` (TS `mechanismDirs`) in the arch test config; entry strictly under `infrastructure/`, disjoint from providers/repositories/generated/settings | forgotten: its files fail as loose modules (CA-22); stale: `mechanism dir <d> matches no source file`; invalid entry: fails naming the entry |
 
 ### Everywhere-allowed libraries (global RP-2)
 
@@ -52,8 +53,8 @@ Keep the list to about three per language, each entry with a reason and an owner
 | TypeScript | `zod` | — | same |
 | Go | `github.com/google/uuid` | rarely needed beyond this; stdlib covers most types | same |
 
-Nothing else is a registration point. If a proposed check would need a per-component edit, redesign
-it to glob a ring directory instead. RP-7 is per KIND of file (a glob row), not per file. A new
+Nothing else is a registration point (RP-1…RP-8). If a proposed check would need a per-component edit, redesign
+it to glob a ring directory instead. RP-8 is per mechanism dir, not per file. RP-7 is per KIND of file (a glob row), not per file. A new
 component that fits an existing row needs no edit. No row fits → STOP and ask the user; never widen
 a row to make a file pass. The one per-name edit is deliberate: the use-case rows carry closed
 allow-lists (interactor verbs for `use_cases/<feature>/`, policy role nouns for
@@ -102,6 +103,7 @@ You will need to edit check config ONLY at these registration points:
   RP-5 wiring module moved               -> <arch test file>
   RP-6 new generated-code directory      -> <arch test file>
   RP-7 new kind of file (placement row)  -> <arch test file> placements + docs/architecture.md
+  RP-8 new mechanism dir (infrastructure/<m>/) -> <arch test config> mechanism_dirs
 A new component inside an existing ring needs NO config.
 Forgetting a registration point fails the check loudly with the file to edit.
 
@@ -136,3 +138,5 @@ Install steps (only after the user chose it in §Install protocol):
    - **Red:** add an untracked probe that breaks a rule (the init mutation from `lang/<lang>.md`, or a file no placement row matches) → exit `2`, and stderr names the rule and `file:line`. Run it again with `{"stop_hook_active": true}` → still `2`.
    - **Green:** delete the probe, touch a watched file → exit `0`.
 6. Record the decision row (files: the script and `.claude/settings.json`; uninstall: remove the two entries and the script). Tell the user to start a new Claude Code session so the hook loads; `/hooks` lists it.
+
+**Project-owned tripwires.** When the project keeps its own arch tests/import contracts (chat-v2: import-linter + `test_module_placement.py`) instead of running the kit checks as its arch test, `GATE_CMD` is the project's gate and does NOT include the kit audit. A committed hook cannot rely on a machine-local path (`~/.claude/skills/…`), so the kit audit stays **orchestrator-run** (after every packet, `references/refactor-playbook.md` §Packet-sized delegation) — unless the kit's checks file is vendored at a repo-relative path; then chain it into `GATE_CMD` (`<project gate> && <vendored audit> --root . --config <config>`). Record which in `docs/architecture.md`. Such an adopter sees `N/A CA-23` from the audit when its manifest lives in its own test; expected.

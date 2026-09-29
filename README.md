@@ -149,8 +149,8 @@ node    $S/templates/typescript/tests/architecture/arch-checks.ts --root path/to
 
 - Flags: `--format json` for machine-readable output; `--config <file.json>` when a repo's layout or allowed libraries differ from the defaults (see `lang/<lang>.md`); `--write-baseline` to start a refactor.
 - Generated code under `infrastructure/` (sqlc, protobuf, …) must be declared in `generated_dirs`, or CA-22 flags it as a loose module: e.g. `{"generated_dirs": ["infrastructure/sqlc"]}`.
-- Tech-agnostic machinery adapters share (a write-behind buffer, a batcher) goes in a dir declared in `mechanism_dirs` (TS `mechanismDirs`): e.g. `{"mechanism_dirs": ["infrastructure/write_behind"]}`. CA-22 then fails any first-party import there outside `utils/`, and a declared dir that matches no file.
-- CA-23 (placement manifest) reports `N/A` until a repo declares `placements` in its config. The Python template ships its own manifest, and it applies when `--root` is that project itself.
+- Tech-agnostic machinery (a write-behind buffer, a batcher) goes in a dir declared in `mechanism_dirs` (TS `mechanismDirs`, RP-8): e.g. `{"mechanism_dirs": ["infrastructure/write_behind"]}`. Entries must sit strictly under `infrastructure/`, disjoint from providers/repositories/generated/settings. Mechanisms are stdlib-only (plus the everywhere list) and composed by repositories only. CA-22 then fails any first-party import there outside `utils/`, a third-party import off the everywhere list, a provider importing a mechanism, and a declared dir that matches no file.
+- CA-23 (placement manifest) reports `N/A` until a repo declares `placements` in its config. The Python template ships its own manifest, and it applies when `--root` is that project itself. An adopter that enforces its manifest in its own test (e.g. `tests/unit/test_module_placement.py`) sees `N/A CA-23` from the audit; expected.
 - Exit code 1 means at least one `FAIL`.
 - After `init`, the same checks run inside the project's normal test suite.
 
@@ -161,8 +161,8 @@ Code `Stop`/`SubagentStop` hook that won't let the agent finish while the checks
 the skill shows a warning first (what gets installed, what it runs, how long it takes, how to bypass
 or uninstall), asks you, and records the decision in `docs/architecture.md`.
 
-Adding a component inside an existing layer needs **no** config change, as long as an existing placement row fits it (and, for a use case, its verb or role noun is already on the row's closed allow-list: interactors verb-first in `use_cases/<feature>/`, pure policies by role noun in `use_cases/<feature>/policies/`). Only seven things require a
-config edit (a new layer, a new allowed library, a documented exception, a new kind of file, and so on). They are
+Adding a component inside an existing layer needs **no** config change, as long as an existing placement row fits it (and, for a use case, its verb or role noun is already on the row's closed allow-list: interactors verb-first in `use_cases/<feature>/`, pure policies by role noun in `use_cases/<feature>/policies/`). Only eight things require a
+config edit (a new layer, a new allowed library, a documented exception, a new kind of file, a new mechanism dir, and so on). They are
 listed in `references/enforcement-and-hooks.md`, and forgetting one fails loudly with the file to
 edit.
 
@@ -199,7 +199,7 @@ rm -rf <clone dir>                                           # the clone
 SKILL.md                     entry point: the three modes and their steps
 references/rules.md          the rules CA-01…CA-23 (the only place each rule is defined)
 references/refactor-playbook.md
-references/enforcement-and-hooks.md   registration points RP-1…RP-7, hook + agent stop-gate install protocol
+references/enforcement-and-hooks.md   registration points RP-1…RP-8, hook + agent stop-gate install protocol
 references/project-docs.md   templates the skill writes into a project
 lang/{python,typescript,go}.md        per language: folders, idioms, checks, commands
 templates/{python,typescript,go}/     what `init` copies (each includes its checks module)
