@@ -100,7 +100,7 @@ prefix-with-slash-boundary is the one matching rule needed).
 | CA-04 ports-owned-inward | `CheckCA04` (mechanical subset only — `usecases` importing `infrastructure` directly; a strict subset of CA-01, so it always co-fires with it, same as the Python kit's own note) | `go test ./... -run 'TestArchitecture/CA-04'` |
 | CA-05 constructor-injection | `CheckCA05` (heuristic: a `NewX` func calling another local `NewX`-shaped func, explicit type args unwrapped so `NewBuf[T]()` counts; "constructs no collaborator" stays review, same as every kit) | `go test ./... -run 'TestArchitecture/CA-05'` |
 | CA-06 no-free-functions | `CheckCA06` (Go form below) | `go test ./... -run 'TestArchitecture/CA-06'` |
-| CA-07 providers-and-repositories | `CheckCA07` | `go test ./... -run 'TestArchitecture/CA-07'` |
+| CA-07 providers-and-repositories | `CheckCA07` (settings import, third-party driver import, and a sibling repository: a file under `<RepositoriesDir>/<a>/` importing `<RepositoriesDir>/<b>/…`, b≠a → "repository `<a>` imports sibling repository `<b>`"; the `RepositoriesDir` root package is shared — neither side of a sibling pair, never flagged) | `go test ./... -run 'TestArchitecture/CA-07'` |
 | CA-08 config-as-values | `CheckCA08` | `go test ./... -run 'TestArchitecture/CA-08'` |
 | CA-09 no-service-locator | `CheckCA09` (grep patterns over raw lines; the `context.WithValue(` pattern is reported as **REVIEW** not FAIL — see Divergences) | `go test ./... -run 'TestArchitecture/CA-09'` |
 | CA-10 fail-loud-boot | `CheckCA10` (Go form below) | `go test ./... -run 'TestArchitecture/CA-10'` |
@@ -117,6 +117,8 @@ prefix-with-slash-boundary is the one matching rule needed).
 | CA-21 adapters-take-data-not-policy | `CheckCA21` (Go form below) | `go test ./... -run 'TestArchitecture/CA-21'` |
 | CA-22 infrastructure-holds-only-adapters | `CheckCA22` (Go form below) | `go test ./... -run 'TestArchitecture/CA-22'` |
 | CA-23 placement-manifest | `CheckCA23` (Go form below) — returns `nil` (N/A, never FAIL) unless `Config.Placements` is set; kit default empty, the template's `archcheck.json` fills it, so `init` starts adopted | `go test ./... -run 'TestArchitecture/CA-23'` |
+| CA-24 sources-are-tracked (recommended) | `CheckCA24` (`checks_sources_tracked.go`) — one `git check-ignore --stdin -v` in the repo root over every hand-written `.go` file Ctx parses (SrcRoot + CmdDir) plus `go.mod`/`go.sum`/`Dockerfile` when present; exit 0 → one finding per ignored path naming `<source>:<line>:<pattern>` (a `!pattern` re-include is skipped), 1 → none, else one `.gitignore` finding "git check-ignore failed (exit <n>): <stderr>"; only untracked files are caught; N/A (`SourcesTrackedApplicable`) when git is not on PATH or the root is not inside a git work tree | `go test ./... -run 'TestArchitecture/CA-24'` |
+| CA-25 named-predicates-over-negated-compounds (recommended) | `CheckCA25` (`checks_named_predicates.go`) — `*ast.UnaryExpr{Op: token.NOT}` whose operand, parens unwrapped, is an `&&`/`||` `*ast.BinaryExpr`, in every hand-written file; De Morgan (`!a \|\| !b`) and simple mixes (`n < m && !s`) are not flagged; on by default, `NegatedCompoundCheck: false` (`negated_compound_check`) → N/A | `go test ./... -run 'TestArchitecture/CA-25'` |
 
 Everything else in `rules.md` for each rule (the "why", the smell, the full fix) is prose; the
 table above is the mechanical half only.

@@ -146,8 +146,10 @@ func CheckCA04(c *Ctx) []Finding {
 	return findings
 }
 
-// CA-07 providers-and-repositories: repositories import no settings package and no third-party
-// driver directly (only stdlib + project + an allow-list).
+// CA-07 providers-and-repositories: repositories import no settings package, no third-party
+// driver directly (only stdlib + project + an allow-list), and no sibling repository — a file
+// under <RepositoriesDir>/<a>/ importing <RepositoriesDir>/<b>/... (b != a). The RepositoriesDir
+// root package is shared, neither side of a sibling pair.
 func CheckCA07(c *Ctx) []Finding {
 	var findings []Finding
 	repoPrefix := c.Config.SrcRoot + "/" + c.Config.RepositoriesDir + "/"
@@ -157,7 +159,17 @@ func CheckCA07(c *Ctx) []Finding {
 			continue
 		}
 		allow := allowListFor(c, f)
+		own := repositoryOf(strings.TrimPrefix(f.Rel, repoPrefix))
 		for _, imp := range f.Imports {
+			if sibling, ok := siblingRepositoryImport(c, own, imp.Path); ok {
+				findings = append(findings, Finding{
+					RuleID: "CA-07", Name: "providers-and-repositories", Path: f.Rel, Line: imp.Line,
+					What:   fmt.Sprintf("repository `%s` imports sibling repository `%s`", own, sibling),
+					Fix:    "needing another store's capability → a narrow interface owned by the consumer, satisfied structurally by the concrete repository, wired in bootstrap",
+					Symbol: imp.Path,
+				})
+				continue
+			}
 			if imp.Path == settingsPkg {
 				findings = append(findings, Finding{
 					RuleID: "CA-07", Name: "providers-and-repositories", Path: f.Rel, Line: imp.Line,
@@ -179,6 +191,34 @@ func CheckCA07(c *Ctx) []Finding {
 		}
 	}
 	return findings
+}
+
+// repositoryOf returns the repository a path under RepositoriesDir belongs to — its first
+// directory segment — or "" for a file or package at the RepositoriesDir root, which is shared
+// by every repository and never counts as a sibling.
+func repositoryOf(relUnderRepositories string) string {
+	dir, _, found := strings.Cut(relUnderRepositories, "/")
+	if !found {
+		return ""
+	}
+	return dir
+}
+
+// siblingRepositoryImport reports the repository importPath lands in when it is a repository
+// other than own (both non-empty).
+func siblingRepositoryImport(c *Ctx, own, importPath string) (string, bool) {
+	if own == "" {
+		return "", false
+	}
+	reposPkg := c.ModulePath + "/" + c.Config.SrcRoot + "/" + c.Config.RepositoriesDir + "/"
+	if !strings.HasPrefix(importPath, reposPkg) {
+		return "", false
+	}
+	target := repositoryOf(strings.TrimPrefix(importPath, reposPkg) + "/")
+	if target == "" || target == own {
+		return "", false
+	}
+	return target, true
 }
 
 // CA-08 config-as-values: the settings package is forbidden for every ring except providers,

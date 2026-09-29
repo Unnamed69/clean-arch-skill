@@ -42,7 +42,7 @@ type Placement struct {
 	TypeNames string `json:"type_names"`
 }
 
-// Config is the ENTIRE set of registration points (RP-1..RP-6) for the Go kit. A project whose
+// Config is the ENTIRE set of registration points (RP-1..RP-6, RP-8) for the Go kit. A project whose
 // layout differs from the template does not edit archcheck's source — it passes
 // `--config path/to/overrides.json` with the same key names (see lang/go.md §Registration
 // points), or vendors this tool and edits Config directly.
@@ -142,6 +142,9 @@ type Config struct {
 	// BannedTypeSuffixes applies to every top-level type, exported or not.
 	Placements         []Placement `json:"placements"`
 	BannedTypeSuffixes []string    `json:"banned_type_suffixes"`
+
+	// CA-25: flag `!(a && b)` / `!(a || b)` (on by default; false => N/A).
+	NegatedCompoundCheck bool `json:"negated_compound_check"`
 }
 
 // DefaultConfig is the template project's own configuration — every path below is exactly where
@@ -202,6 +205,8 @@ func DefaultConfig() Config {
 		// lives in its ProjectConfigFile (see ProjectConfig).
 		Placements:         nil,
 		BannedTypeSuffixes: []string{"Driver", "Scheduler"},
+
+		NegatedCompoundCheck: true,
 	}
 }
 
@@ -214,5 +219,6 @@ var Severity = map[string]string{
 	"CA-11": "S2", "CA-12": "S2", "CA-13": "S2", "CA-14": "S2", "CA-15": "S1",
 	"CA-16": "S1", "CA-17": "S3", "CA-18": "S4", "CA-19": "S4",
 	"CA-20": "S3", "CA-21": "S1", "CA-22": "S1", "CA-23": "S3",
+	"CA-24": "S4", "CA-25": "S4",
 	"RP-1": "S1", "RP-3": "S1", "RP-4": "S1", "RP-5": "S1",
 }

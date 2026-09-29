@@ -28,7 +28,7 @@ func main() {
 func run(argv []string) int {
 	fs := flag.NewFlagSet("archcheck", flag.ContinueOnError)
 	root := fs.String("root", "", "repo root to audit (required)")
-	configPath := fs.String("config", "", "JSON file overriding DefaultConfig() fields (RP-1..RP-6, CA-23); default: <root>/archcheck.json if present")
+	configPath := fs.String("config", "", "JSON file overriding DefaultConfig() fields (RP-1..RP-6, RP-8, CA-23); default: <root>/archcheck.json if present")
 	format := fs.String("format", "text", "text|json")
 	writeBaseline := fs.Bool("write-baseline", false, "write the current findings as the RP-4 ratchet baseline and exit")
 	fs.SetOutput(os.Stderr)
