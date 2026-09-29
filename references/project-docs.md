@@ -20,7 +20,7 @@ in the normal test suite.
 | domain | `<src>/domain/` | entities, rules | stdlib, utils<, allowed libs> |
 | use_cases | `<src>/use_cases/` | interactors in `<feature>/`; the pure policies they compose in `<feature>/policies/`; `ports/` (interfaces + records); `dto/`; `config`; `errors` | domain, utils |
 | interfaces | `<src>/interfaces/` | handlers, guards, error mappers; `<trigger>/` (e.g. `scheduling/`): timers / queue consumers calling inward | use_cases (not ports), domain, utils, <web framework> |
-| infrastructure | `<src>/infrastructure/` | `providers/`, `repositories/`, `<generated>/`, the settings module — nothing else | use_cases, domain, utils; SDKs in providers only |
+| infrastructure | `<src>/infrastructure/` | `providers/`, `repositories/`, `<generated>/`, `<mechanism dirs>/`, the settings module — nothing else | use_cases, domain, utils; SDKs in providers only |
 | bootstrap | `<src>/bootstrap/` | `wire()`, `Container` (start/aclose), `Server` | everything |
 | main | `<entry file>` | load settings once, run Server | bootstrap |
 
@@ -68,7 +68,7 @@ No row fits → STOP and ask. Never park a file at a package root and never wide
 | <CA-19 support-helpers-typechecked> | <`<support dir>` type-checked in the unit suite> |
 | CA-20 domain-holds-enterprise-knowledge | domain = entities, value objects, id spellings; pipeline policy lives in `use_cases/<feature>/policies/` |
 | CA-21 adapters-take-data-not-policy | providers/repositories import only use-case ports/dto/errors/config; the interactor passes WHAT, the adapter decides HOW |
-| CA-22 infrastructure-holds-only-adapters | infrastructure holds only `providers/`, `repositories/`, generated code and settings; nothing loose at its root |
+| CA-22 infrastructure-holds-only-adapters | infrastructure holds only `providers/`, `repositories/`, generated code, declared mechanism dirs and settings; nothing loose at its root; a mechanism imports nothing first-party but `utils/` |
 | CA-23 placement-manifest | every source file matches one placement row (glob → role → type-name pattern); no `*Driver`/`*Scheduler` types; no dead rows |
 
 Full text, incidents and exemptions: the `clean-arch` skill, `references/rules.md`.
@@ -125,7 +125,7 @@ When the service is nested (monorepo), also add ONE line to the repo-root `CLAUD
 ## Ring map (imports point inward only)
 - `<src>/utils/` (0, stdlib) → `<src>/domain/` (1) → `<src>/use_cases/` (2: `<feature>/` interactors, `<feature>/policies/` pure policies, `ports/`, `dto/`, `config`, `errors`)
 - `<src>/interfaces/` (3: `http/`, `scheduling/` — entry points that call use cases)
-- `<src>/infrastructure/` (sibling of interfaces; neither imports the other): `providers/`, `repositories/`, <generated dir>, settings — nothing else at its root
+- `<src>/infrastructure/` (sibling of interfaces; neither imports the other): `providers/`, `repositories/`, <generated dir>, <mechanism dirs>, settings — nothing else at its root
 - `<src>/bootstrap/` (composition root) → `<entry file>`
 
 ## Placement

@@ -120,6 +120,12 @@ class Config:
     # RP-6: generated-code directories, exempt from every hand-written-code check, by directory.
     generated_dirs: list[str] = field(default_factory=list)
 
+    # CA-22: infrastructure MECHANISM dirs (relative to src_root, e.g. "infrastructure/write_behind"):
+    # tech-agnostic, stdlib-only code shared by adapters. A file here satisfies CA-22's placement,
+    # but may import no first-party module outside utils/ (a mechanism knows no store, entity or
+    # port). A declared dir that matches no file fails loudly. Empty by default.
+    mechanism_dirs: list[str] = field(default_factory=list)
+
     # The one free function CA-06 allow-lists besides utils/ and generated dirs.
     entrypoint: str = "app/main.py"
     entrypoint_function: str = "main"
@@ -1247,18 +1253,22 @@ _CA21_ALLOWED_USE_CASES_SUBMODULES = ("ports", "dto", "errors", "config")
 
 def check_ca_21(ctx: Ctx) -> list[Finding]:
     """Providers and repositories may import from `use_cases` only its contract modules — never
-    an interactor or a policy module (rules.md CA-21). Scans `providers_dir`/`repositories_dir`,
-    which CA-22 makes the whole of hand-written `infrastructure/` (settings module aside)."""
+    an interactor or a policy module (rules.md CA-21). Scans `providers_dir`/`repositories_dir`
+    and `mechanism_dirs`, which CA-22 makes the whole of hand-written `infrastructure/`
+    (settings module aside)."""
     findings = []
-    providers_prefix = ctx.config.providers_dir + "/"
-    repositories_prefix = ctx.config.repositories_dir + "/"
+    scoped_prefixes = (
+        ctx.config.providers_dir + "/",
+        ctx.config.repositories_dir + "/",
+        *(d.rstrip("/") + "/" for d in ctx.config.mechanism_dirs),
+    )
     use_cases_path = ctx.config.arch_rings["use_cases"]["path"].replace("/", ".")
     use_cases_prefix = ctx.config.root_package + "." + use_cases_path
     allowed_modules = {f"{use_cases_prefix}.{sub}" for sub in _CA21_ALLOWED_USE_CASES_SUBMODULES}
 
     for path in ctx.py_files():
         rel = path.relative_to(ctx.src_root).as_posix()
-        if not (rel.startswith(providers_prefix) or rel.startswith(repositories_prefix)):
+        if not rel.startswith(scoped_prefixes):
             continue
         for edge in collect_imports(ctx.tree(path)):
             if edge.type_only:
@@ -1291,11 +1301,13 @@ def check_ca_21(ctx: Ctx) -> list[Finding]:
 def _ca22_allowed_prefixes(ctx: Ctx) -> tuple[set[str], list[str]]:
     """(exact files, directory prefixes) a hand-written file under `infrastructure/` may sit at,
     relative to `src_root`: the ring's own package init, the settings module (file or package),
-    `providers_dir/`, `repositories_dir/`, and any generated dir (already dropped by `py_files`)."""
+    `providers_dir/`, `repositories_dir/`, any generated dir (already dropped by `py_files`) and
+    any mechanism dir (whose imports `_ca22_mechanism_findings` polices)."""
     infra = ctx.config.arch_rings["infrastructure"]["path"]
     exact = {f"{infra}/__init__.py"}
     prefixes = [ctx.config.providers_dir + "/", ctx.config.repositories_dir + "/"]
     prefixes += [d.rstrip("/") + "/" for d in ctx.config.generated_dirs]
+    prefixes += [d.rstrip("/") + "/" for d in ctx.config.mechanism_dirs]
     root = ctx.config.root_package
     settings = ctx.config.settings_module
     if settings.startswith(root + "."):
@@ -1305,11 +1317,58 @@ def _ca22_allowed_prefixes(ctx: Ctx) -> tuple[set[str], list[str]]:
     return exact, prefixes
 
 
+def _ca22_mechanism_findings(ctx: Ctx) -> list[Finding]:
+    """The tripwire that pays for the `mechanism_dirs` widening: a declared dir that matches no
+    source file fails (a moved dir must not pass empty), and a file in one may import no
+    first-party module outside utils/ or its own dir — no domain, use case, interface, bootstrap,
+    provider, repository, generated code, settings, or another mechanism dir."""
+    findings = []
+    root = ctx.config.root_package
+    for mech in ctx.config.mechanism_dirs:
+        mech = mech.rstrip("/")
+        own_module = root + "." + mech.replace("/", ".")
+        files = [p for p in ctx.py_files() if p.relative_to(ctx.src_root).as_posix().startswith(mech + "/")]
+        if not files:
+            findings.append(
+                Finding(
+                    "CA-22",
+                    "infrastructure-holds-only-adapters",
+                    f"{ctx.config.src_root}/{mech}",
+                    0,
+                    f"mechanism dir `{mech}` matches no source file",
+                    "fix the Config.mechanism_dirs entry if the dir moved, or delete it",
+                    symbol=mech,
+                )
+            )
+        for path in files:
+            for edge in collect_imports(ctx.tree(path)):
+                ring = ctx.ring_of_module(edge.module)
+                if ring is None or ring == "utils":
+                    continue
+                if edge.module == own_module or edge.module.startswith(own_module + "."):
+                    continue
+                findings.append(
+                    Finding(
+                        "CA-22",
+                        "infrastructure-holds-only-adapters",
+                        ctx.relpath(path),
+                        edge.lineno,
+                        f"mechanism dir `{mech}` imports `{edge.module}`; a mechanism knows no store, "
+                        "entity or port",
+                        "move the store/entity/port knowledge into an adapter under repositories/ or "
+                        "providers/ that composes the mechanism",
+                        symbol=path.stem,
+                    )
+                )
+    return findings
+
+
 def check_ca_22(ctx: Ctx) -> list[Finding]:
     """Every hand-written module under `infrastructure/` lives in providers/, repositories/, a
-    generated dir, or is the settings module (rules.md CA-22). A loose module anywhere else sits
-    outside every import contract that scopes those subdirectories (CA-07, CA-08, CA-21)."""
-    findings = []
+    generated dir, a mechanism dir, or is the settings module (rules.md CA-22). A loose module
+    anywhere else sits outside every import contract that scopes those subdirectories (CA-07,
+    CA-08, CA-21)."""
+    findings = _ca22_mechanism_findings(ctx)
     exact, prefixes = _ca22_allowed_prefixes(ctx)
     for path in ctx.py_files():
         if ctx.ring_of_path(path) != "infrastructure":

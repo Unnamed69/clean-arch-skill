@@ -15,7 +15,9 @@ infrastructure-root cleanup (commit `d696e3c3`): CA-22 and the CA-17 relocation 
 `644beac3`): CA-23, the agent stop-gate (`references/enforcement-and-hooks.md`), the agent rules
 file (`references/project-docs.md`) and the design-first packet list come from it. `R14` marks the
 chat-v2 interactor/policy split (commit `75bbc090`): the `use_cases/<feature>/policies/` home and
-CA-23's closed interactor-verb / policy-role-noun allow-lists come from it.
+CA-23's closed interactor-verb / policy-role-noun allow-lists come from it. `R15` marks the
+chat-v2 write-behind split (commit `28e44cd7`, generic buffer vs retrieval adapter): CA-22's `mechanism_dirs` and
+their import tripwire come from it.
 
 ## Layer map (rings)
 
@@ -34,9 +36,10 @@ use_cases        ring 2  <feature>/ interactors; <feature>/policies/ the pure pi
 interfaces       infrastructure            ring 3, SIBLINGS: neither imports the other
  (handlers,       ├ providers/     open a service, own lifecycle, sole readers of settings + SDKs
   guards,         ├ repositories/  implement ports over providers; build port records
-  mappers,        └ <generated>/   generated query code (sibling of providers)
-  <trigger>/      (+ the settings module; nothing else — CA-22)
+  mappers,        ├ <generated>/   generated query code (sibling of providers)
+  <trigger>/      └ <mechanism>/   declared, stdlib-only machinery adapters compose (CA-22)
    timers / queue consumers calling inward)
+                  (+ the settings module; nothing else — CA-22)
   ↑              ↑
 bootstrap        ring 4  composition root: wire() + Container(start/aclose) + Server
   ↑
@@ -80,7 +83,7 @@ Directory names are the contract: every check discovers code by ring directory
 | CA-19 | support-helpers-typechecked (recommended) | L (P3 drift) | type-check |
 | CA-20 | domain-holds-enterprise-knowledge | **D** | review (CA-02 catches its loudest symptom) |
 | CA-21 | adapters-take-data-not-policy | **D** | import-contract |
-| CA-22 | infrastructure-holds-only-adapters | **R12** | directory scan |
+| CA-22 | infrastructure-holds-only-adapters | **R12, R15** | directory scan |
 | CA-23 | placement-manifest | **R13** | directory + AST scan (N/A until adopted) |
 
 ---
@@ -272,15 +275,15 @@ Directory names are the contract: every check discovers code by ring directory
 - **Smell:** an adapter constructor taking a use-case class; an adapter import of `use_cases/<feature>/…` (interactor or `policies/`); an adapter reading constants off a policy class.
 - **Fix:** add a named record for the computed inputs beside the port (CA-11), compute it in the interactor, pass it through the port method; move shared constants to a domain vocabulary module (CA-20).
 - **Tripwire:** import-contract — `infrastructure/providers` and `infrastructure/repositories` may import `use_cases` only through `ports`, `dto`, `errors`, `config` (direct imports; the check scans the directory).
-- **Scope:** all hand-written `infrastructure/` — by CA-22 that is `providers/` + `repositories/` (the settings module imports no use case).
+- **Scope:** all hand-written `infrastructure/` — by CA-22 that is `providers/` + `repositories/` + mechanism dirs (the settings module imports no use case; a mechanism importing one also fails CA-22).
 
 ## CA-22 infrastructure-holds-only-adapters
 
-- **Rule:** every hand-written source file under `infrastructure/` lives in `providers/`, `repositories/` or the generated-code dir, or is the settings module (plus the package init). Nothing sits loose at the infrastructure root.
-- **Why:** R12. Every import contract on infrastructure is scoped to `providers/` or `repositories/` (CA-07, CA-08, CA-21), so a module at the root sits outside all of them. chat-v2 had three hiding there: `EnvSyncFlag` (read Settings outside a provider), the sweep timer (a trigger, CA-17), and `RetrievalLogWriter`, whose docstring said it sat at the root BECAUSE providers may not import repositories — an escape hatch. The writer became a provider (`providers/write_behind/`) depending on its own consumer-owned `RetrievalLogSink` Protocol, which the Postgres repository satisfies structurally; the trace→row mapping moved into the repository.
+- **Rule:** every hand-written source file under `infrastructure/` lives in `providers/`, `repositories/`, the generated-code dir or a declared mechanism dir, or is the settings module (plus the package init). Nothing sits loose at the infrastructure root. A mechanism dir (config `mechanism_dirs`) holds tech-agnostic, stdlib-only machinery shared by adapters (a buffer, a batcher); it imports no first-party module outside `utils/` — no domain, use case, interface, bootstrap, provider, repository, generated code, settings or other mechanism dir.
+- **Why:** R12. Every import contract on infrastructure is scoped to `providers/` or `repositories/` (CA-07, CA-08, CA-21), so a module at the root sits outside all of them. chat-v2 had three hiding there: `EnvSyncFlag` (read Settings outside a provider), the sweep timer (a trigger, CA-17), and `RetrievalLogWriter`, whose docstring said it sat at the root BECAUSE providers may not import repositories — an escape hatch. R15: the writer's buffering became a generic `WriteBehindBuffer[T]` + `BatchSink[T]` Protocol under `infrastructure/write_behind/`, a declared mechanism dir that knows no store, entity or port; the retrieval adapter under `repositories/write_behind/` composes it with a consumer-owned `RetrievalLogStore` Protocol that the Postgres repository satisfies structurally (the repository keeps the trace→row mapping).
 - **Smell:** a module at the infrastructure root; a docstring explaining why a file sits outside providers/repositories; a provider that "needs a repository".
-- **Fix:** owns a lifecycle or wraps an SDK → `providers/`; implements a port over a provider → `repositories/`; triggers a use case → `interfaces/<trigger>/` (CA-17); a provider needing a repository's capability → a narrow Protocol owned by the provider, satisfied structurally by the repository, wired in bootstrap — never an import of the repository; generated code → register the generated dir (RP-6).
-- **Tripwire:** directory scan — every hand-written source file under `infrastructure/` matches `providers/**`, `repositories/**`, a generated dir, the settings module or the package init.
+- **Fix:** owns a lifecycle or wraps an SDK → `providers/`; implements a port over a provider → `repositories/`; triggers a use case → `interfaces/<trigger>/` (CA-17); a provider needing a repository's capability → a narrow Protocol owned by the provider, satisfied structurally by the repository, wired in bootstrap — never an import of the repository; generated code → register the generated dir (RP-6); tech-agnostic machinery two adapters share → a mechanism dir declared in `mechanism_dirs`, with the store/entity/port knowledge in the adapter that composes it.
+- **Tripwire:** directory scan — every hand-written source file under `infrastructure/` matches `providers/**`, `repositories/**`, a generated dir, a mechanism dir, the settings module or the package init. The mechanism widening pays for itself in the same check: a mechanism-dir file importing any first-party module outside `utils/` (or its own dir) fails, and a declared mechanism dir matching no file fails (a moved dir must not pass empty).
 - **Scope:** `infrastructure/`.
 
 ## CA-23 placement-manifest

@@ -262,7 +262,7 @@ policy (`use-cases/<feature>/policies/*.ts`) fails; the first-segment rule cover
 ## CA-22 in TypeScript form
 
 Every file `ctx.files()` puts in the `infrastructure` ring must sit under `Config.providersDir` or
-`Config.repositoriesDir`, under a `Config.generatedDirs` entry, or be `Config.settingsFile`
+`Config.repositoriesDir`, under a `Config.generatedDirs` or `Config.mechanismDirs` entry, or be `Config.settingsFile`
 (`src/infrastructure/env.ts`). The kit uses no `index.ts` barrels, so none is allowed; a project
 that wants one registers it as an RP-3 exception. Anything else — a `*-driver.ts`, a
 `retrieval-log-writer.ts`, a helper shared by two providers — fails: it sits outside every import
@@ -271,6 +271,13 @@ like "provider imports repository". Fix by what the module does: lifecycle/SDK �
 implements a port over a provider → `repositories/`; triggers a use case → `interfaces/<trigger>/`.
 A provider that needs something a repository offers declares its own narrow interface, which the
 repository satisfies structurally, instead of importing the repository.
+
+`mechanismDirs` (relative to `srcRoot`, default `[]`) declares tech-agnostic machinery adapters
+share (e.g. `infrastructure/write-behind`). The widening carries its own tripwire, same rule id: a
+file there with an import edge that resolves to a project file (`resolvedRing !== null`, type-only
+included) outside the `utils` ring and its own dir fails, naming the specifier; a declared dir with
+no file fails at line 0. Fix: the store/entity/port knowledge goes into an adapter under
+`repositories/` or `providers/` that composes the mechanism.
 
 ## CA-23 in TypeScript form
 

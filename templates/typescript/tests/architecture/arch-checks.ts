@@ -152,6 +152,12 @@ export interface Config {
   // (relative to srcRoot, POSIX separators).
   generatedDirs: string[];
 
+  // CA-22: infrastructure MECHANISM dirs (relative to srcRoot, e.g. "infrastructure/write-behind"):
+  // tech-agnostic code shared by adapters. A file here satisfies CA-22's placement but may import
+  // no first-party module outside utils/ (a mechanism knows no store, entity or port). A declared
+  // dir that matches no file fails loudly. Empty by default.
+  mechanismDirs: string[];
+
   // The one free function/arrow CA-06 allow-lists besides utils/ and generated dirs.
   entrypoint: string; // relative to repo root, POSIX separators, e.g. "src/main.ts"
   entrypointFunction: string;
@@ -229,6 +235,7 @@ export function defaultConfig(): Config {
     wiringModule: "src/bootstrap/container-builder.ts",
     bootstrapDir: "bootstrap",
     generatedDirs: [],
+    mechanismDirs: [],
     entrypoint: "src/main.ts",
     entrypointFunction: "main",
     portsDir: "use-cases/ports",
@@ -1648,18 +1655,64 @@ export function checkCA21(ctx: Ctx): Finding[] {
 // CA-22 infrastructure-holds-only-adapters
 //
 // D: every hand-written file in the infrastructure ring sits under `providersDir`,
-// `repositoriesDir`, a `generatedDirs` entry, or IS `settingsFile`. A loose module anywhere else in
+// `repositoriesDir`, a `generatedDirs` or `mechanismDirs` entry, or IS `settingsFile`. A loose module anywhere else in
 // `infrastructure/` sits outside every import contract (CA-07, CA-21 key off those sub-dirs) — in
 // chat-v2 three hid there, one explicitly to dodge "providers may not import repositories" (fix:
 // the provider depends on its own narrow interface, which the repository satisfies structurally).
 // Triggers that call a use case belong in `interfaces/<trigger>/` (CA-17), not here.
+// The `mechanismDirs` widening carries its own tripwire (`mechanismFindings`).
 // =====================================================================================
 
-export function checkCA22(ctx: Ctx): Finding[] {
+/** A declared mechanism dir that matches no file fails (a moved dir must not pass empty); a file in
+ * one may import no first-party module outside utils/ or its own dir. */
+function mechanismFindings(ctx: Ctx): Finding[] {
   const findings: Finding[] = [];
-  const allowedPrefixes = [ctx.config.providersDir, ctx.config.repositoriesDir, ...ctx.config.generatedDirs].map(
-    (d) => `${d.replace(/\/$/, "")}/`,
-  );
+  for (const declared of ctx.config.mechanismDirs) {
+    const mech = declared.replace(/\/$/, "");
+    const mechAbs = path.join(ctx.srcRoot, mech);
+    const files = ctx.files().filter((f) => toPosix(path.relative(ctx.srcRoot, f)).startsWith(`${mech}/`));
+    if (files.length === 0) {
+      findings.push(
+        makeFinding(
+          "CA-22",
+          "infrastructure-holds-only-adapters",
+          `${ctx.config.srcRoot}/${mech}`,
+          0,
+          `mechanism dir \`${mech}\` matches no source file`,
+          "fix the mechanismDirs entry if the dir moved, or delete it",
+          mech,
+        ),
+      );
+    }
+    for (const file of files) {
+      for (const edge of ctx.importEdges(file)) {
+        if (edge.resolvedRing === null || edge.resolvedRing === "utils") continue;
+        if (edge.resolvedPath && edge.resolvedPath.startsWith(mechAbs + path.sep)) continue;
+        findings.push(
+          makeFinding(
+            "CA-22",
+            "infrastructure-holds-only-adapters",
+            ctx.relPath(file),
+            edge.line,
+            `mechanism dir \`${mech}\` imports \`${edge.specifier}\`; a mechanism knows no store, entity or port`,
+            "move the store/entity/port knowledge into an adapter under repositories/ or providers/ that composes the mechanism",
+            stem(file),
+          ),
+        );
+      }
+    }
+  }
+  return findings;
+}
+
+export function checkCA22(ctx: Ctx): Finding[] {
+  const findings: Finding[] = mechanismFindings(ctx);
+  const allowedPrefixes = [
+    ctx.config.providersDir,
+    ctx.config.repositoriesDir,
+    ...ctx.config.generatedDirs,
+    ...ctx.config.mechanismDirs,
+  ].map((d) => `${d.replace(/\/$/, "")}/`);
   const settingsFile = path.resolve(ctx.repoRoot, ctx.config.settingsFile);
   for (const file of ctx.files()) {
     if (ctx.ringOfPath(file) !== "infrastructure") continue;

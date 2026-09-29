@@ -297,7 +297,7 @@ loose file there sits outside every import contract (CA-22).
 ## CA-21 Go form
 
 Scope: every file in the `infrastructure` ring. With CA-22 that is only `Config.ProvidersDir`,
-`Config.RepositoriesDir`, generated dirs (already excluded at load) and the settings file; there
+`Config.RepositoriesDir`, `Config.MechanismDirs`, generated dirs (already excluded at load) and the settings file; there
 is no driver exemption any more — triggers live in `interfaces/<trigger>/`. For each import in
 scope that resolves to the `usecases` ring (`Ctx.RingOfImport`), it must match — by exact path or
 `/`-boundary prefix, same matching rule as RP-2's `thirdPartyAllowed` — one of four contract sub-packages: `Config.PortsDir`
@@ -314,13 +314,20 @@ at the configured path, no check-side change needed.
 
 Every hand-written file in the `infrastructure` ring (`Ctx.FilesInRing`, so `_test.go` and
 generated dirs are already out) must sit under `Config.ProvidersDir/`, `Config.RepositoriesDir/`,
-a `Config.GeneratedDirs` entry, or be the settings module: `Config.SettingsPackage + "/settings.go"`
+a `Config.GeneratedDirs` or `Config.MechanismDirs` entry, or be the settings module: `Config.SettingsPackage + "/settings.go"`
 (the same file CA-08 exempts), or any file directly in `Config.SettingsPackage` when that package
 is its own sub-directory rather than the infrastructure root. Anything else fails, one finding per
 file (line 1). Fix: move it — lifecycle/SDK → `providers/`, implements a port over a provider →
 `repositories/`, triggers a use case → `interfaces/<trigger>/`. D: chat-v2 had three loose files
 there, one explicitly to dodge "providers may not import repositories"; the fix was a provider
 depending on its own narrow interface that the repository satisfies structurally.
+
+`Config.MechanismDirs` (JSON `mechanism_dirs`, relative to `SrcRoot`, default empty) declares
+tech-agnostic machinery adapters share (e.g. `infrastructure/writebehind`). The widening carries
+its own tripwire, same rule id: a file there importing any project package (`Ctx.IsProjectImport`)
+outside the `utils` ring and its own dir fails, one finding per import, naming the import; a
+declared dir with no file (`Ctx.FilesUnderRel`) fails at line 0. Fix: the store/entity/port
+knowledge goes into an adapter under `repositories/` or `providers/` that composes the mechanism.
 
 ## CA-23 Go form
 

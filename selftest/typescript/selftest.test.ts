@@ -120,6 +120,69 @@ it("CA-22 flags the loose infrastructure-root module and nothing else in the rin
   ]);
 });
 
+// ---- CA-22 mechanism dirs: the widening and its own tripwire ----
+
+const MECHANISM_BUFFER = `import { okHelper } from "../../utils/ok";
+
+export interface BatchSink<T> {
+  writeBatch(items: readonly T[]): Promise<void>;
+}
+
+export class WriteBehindBuffer<T> {
+  private readonly queue: T[] = [];
+  constructor(
+    private readonly sink: BatchSink<T>,
+    private readonly capacity: number,
+  ) {
+    this.capacity = okHelper(capacity);
+  }
+}
+`;
+
+function mechanismRepo(extraImport = ""): string {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ca22-mechanism-"));
+  fs.cpSync(path.join(FIXTURES, "clean_ok"), root, { recursive: true });
+  const mech = path.join(root, "src", "infrastructure", "write-behind");
+  fs.mkdirSync(mech);
+  fs.writeFileSync(path.join(mech, "write-behind-buffer.ts"), extraImport + MECHANISM_BUFFER);
+  return root;
+}
+
+const mechanismConfig = (): Config => ({ ...defaultConfig(), mechanismDirs: ["infrastructure/write-behind"] });
+
+describe("CA-22 mechanism dirs", () => {
+  it("a declared mechanism dir with a dependency-free file passes", () => {
+    expect(runAll(mechanismRepo(), mechanismConfig())).toEqual([]);
+  });
+
+  it("the same file undeclared is a loose module", () => {
+    expect(runAll(mechanismRepo()).map((f) => [f.ruleId, f.path])).toEqual([
+      ["CA-22", "src/infrastructure/write-behind/write-behind-buffer.ts"],
+    ]);
+  });
+
+  for (const spec of ["../../domain/ok", "../repositories/ok-repository"]) {
+    it(`a declared mechanism importing ${spec} fails with the mechanism what`, () => {
+      const found = runAll(mechanismRepo(`import type * as leak from "${spec}";\n`), mechanismConfig());
+      expect(found.map((f) => [f.ruleId, f.line, f.what])).toEqual([
+        [
+          "CA-22",
+          1,
+          `mechanism dir \`infrastructure/write-behind\` imports \`${spec}\`; a mechanism knows no store, entity or port`,
+        ],
+      ]);
+    });
+  }
+
+  it("a declared mechanism dir that matches no file fails loudly", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ca22-mechanism-missing-"));
+    fs.cpSync(path.join(FIXTURES, "clean_ok"), root, { recursive: true });
+    expect(runAll(root, mechanismConfig()).map((f) => [f.ruleId, f.what])).toEqual([
+      ["CA-22", "mechanism dir `infrastructure/write-behind` matches no source file"],
+    ]);
+  });
+});
+
 it("the clean fixture yields nothing", () => {
   expect(runAll(path.join(FIXTURES, "clean_ok"))).toEqual([]);
 });

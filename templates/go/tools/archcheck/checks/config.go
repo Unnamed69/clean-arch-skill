@@ -92,6 +92,12 @@ type Config struct {
 	// check.
 	GeneratedDirs []string `json:"generated_dirs"`
 
+	// CA-22: infrastructure MECHANISM dirs (relative to SrcRoot, e.g. "infrastructure/writebehind"):
+	// tech-agnostic code shared by adapters. A file here satisfies CA-22's placement but may import
+	// no project package outside utils/ (a mechanism knows no store, entity or port). A declared
+	// dir that matches no file fails loudly. Empty by default.
+	MechanismDirs []string `json:"mechanism_dirs"`
+
 	// Sub-ring paths several checks need (relative to SrcRoot).
 	ProvidersDir    string `json:"providers_dir"`
 	RepositoriesDir string `json:"repositories_dir"`
@@ -163,6 +169,7 @@ func DefaultConfig() Config {
 		BaselineFile:    "arch-baseline.txt",
 		WiringModule:    "internal/bootstrap/wire.go",
 		GeneratedDirs:   []string{},
+		MechanismDirs:   []string{},
 		ProvidersDir:    "infrastructure/providers",
 		RepositoriesDir: "infrastructure/repositories",
 		PortsDir:        "usecases/ports",

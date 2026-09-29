@@ -219,7 +219,7 @@ func CheckCA08(c *Ctx) []Finding {
 // import from usecases only the contract — ports, dto, errors, config — never an interactor or a
 // policy module. The interactor computes WHAT to ask; the adapter decides only HOW to ask its
 // backend. Scope is every infrastructure file: CA-22 keeps anything but providers, repositories,
-// generated code and the settings module out of infrastructure/, and triggers that call an
+// mechanism dirs, generated code and the settings module out of infrastructure/, and triggers that call an
 // interactor inward live in interfaces/<trigger>/.
 func CheckCA21(c *Ctx) []Finding {
 	var findings []Finding

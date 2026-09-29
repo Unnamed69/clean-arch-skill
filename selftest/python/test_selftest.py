@@ -131,6 +131,82 @@ def test_ca22_allows_settings_generated_code_and_triggers_in_interfaces(tmp_path
     assert "CA-22" in rule_ids(run_all(root))
 
 
+MECHANISM_BUFFER = """import asyncio
+from typing import Protocol
+
+from app.utils.ok import helper
+
+
+class BatchSink[T](Protocol):
+    async def write_batch(self, items: list[T]) -> None: ...
+
+
+class WriteBehindBuffer[T]:
+    def __init__(self, sink: BatchSink[T], capacity: int) -> None:
+        self._sink = sink
+        self._queue: asyncio.Queue[T] = asyncio.Queue(maxsize=helper(capacity))
+"""
+
+
+def _mechanism_repo(tmp_path: Path, extra_import: str = "") -> Path:
+    import shutil
+
+    root = tmp_path / "repo"
+    shutil.copytree(FIXTURES / "clean_ok", root)
+    mech = root / "app" / "infrastructure" / "write_behind"
+    mech.mkdir()
+    (mech / "write_behind_buffer.py").write_text(extra_import + MECHANISM_BUFFER)
+    return root
+
+
+MECHANISM = Config(mechanism_dirs=["infrastructure/write_behind"])
+
+
+def test_ca22_declared_mechanism_dir_with_stdlib_only_file_passes(tmp_path: Path) -> None:
+    assert run_all(_mechanism_repo(tmp_path), MECHANISM) == []
+
+
+def test_ca22_undeclared_mechanism_file_is_a_loose_module(tmp_path: Path) -> None:
+    found = run_all(_mechanism_repo(tmp_path))
+    assert [(f.rule_id, f.path.split("app/", 1)[1]) for f in found] == [
+        ("CA-22", "infrastructure/write_behind/write_behind_buffer.py")
+    ]
+
+
+@pytest.mark.parametrize(
+    "extra_import,module",
+    [
+        ("from app.domain.ok import OkEntity\n", "app.domain.ok"),
+        ("import app.infrastructure.repositories.ok_repository\n", "app.infrastructure.repositories.ok_repository"),
+    ],
+)
+def test_ca22_mechanism_importing_first_party_outside_utils_fails(
+    tmp_path: Path, extra_import: str, module: str
+) -> None:
+    found = run_all(_mechanism_repo(tmp_path, extra_import), MECHANISM)
+    assert [(f.rule_id, f.line, f.what) for f in found] == [
+        (
+            "CA-22",
+            1,
+            (
+                f"mechanism dir `infrastructure/write_behind` imports `{module}`; a mechanism knows "
+                "no store, entity or port"
+            ),
+        )
+    ]
+
+
+def test_ca22_declared_mechanism_dir_missing_fails_loudly(tmp_path: Path) -> None:
+    import shutil
+
+    root = tmp_path / "repo"
+    shutil.copytree(FIXTURES / "clean_ok", root)
+    found = run_all(root, MECHANISM)
+    assert [(f.rule_id, f.what) for f in found] == [
+        ("CA-22", "mechanism dir `infrastructure/write_behind` matches no source file")
+    ]
+
+
 def test_ring_discovery_scans_nested_feature_folders(tmp_path: Path) -> None:
     """Packet item 4: feature subfolders (`use_cases/<feature>/`) must be recognised as the
     use_cases ring through the existing directory glob — proven by seeding a violation two levels

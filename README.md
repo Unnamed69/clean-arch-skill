@@ -149,6 +149,7 @@ node    $S/templates/typescript/tests/architecture/arch-checks.ts --root path/to
 
 - Flags: `--format json` for machine-readable output; `--config <file.json>` when a repo's layout or allowed libraries differ from the defaults (see `lang/<lang>.md`); `--write-baseline` to start a refactor.
 - Generated code under `infrastructure/` (sqlc, protobuf, …) must be declared in `generated_dirs`, or CA-22 flags it as a loose module: e.g. `{"generated_dirs": ["infrastructure/sqlc"]}`.
+- Tech-agnostic machinery adapters share (a write-behind buffer, a batcher) goes in a dir declared in `mechanism_dirs` (TS `mechanismDirs`): e.g. `{"mechanism_dirs": ["infrastructure/write_behind"]}`. CA-22 then fails any first-party import there outside `utils/`, and a declared dir that matches no file.
 - CA-23 (placement manifest) reports `N/A` until a repo declares `placements` in its config. The Python template ships its own manifest, and it applies when `--root` is that project itself.
 - Exit code 1 means at least one `FAIL`.
 - After `init`, the same checks run inside the project's normal test suite.

@@ -105,7 +105,7 @@ Done when: CA-07/08 baseline entries = 0; import contract passes with no cache; 
 3. Direct port reads + a conformance test per port (CA-12).
 4. Handlers take interactors; missing interactors created (CA-16).
 5. Triggers split out of use cases into `interfaces/<trigger>/` as `<Thing>Timer`/`<Thing>Consumer`, started by the server lifespan; interval config to the timer (CA-17).
-6. Nothing loose at the infrastructure root: each module goes to `providers/`, `repositories/` or `interfaces/<trigger>/`; a provider that needs a repository gets a narrow Protocol it owns instead of the import (CA-22).
+6. Nothing loose at the infrastructure root: each module goes to `providers/`, `repositories/` or `interfaces/<trigger>/`; a provider that needs a repository gets a narrow Protocol it owns instead of the import; stdlib-only machinery two adapters share goes to a mechanism dir declared in `mechanism_dirs`, its store/entity/port knowledge split into the adapter that composes it (CA-22).
 
 Done when: all remaining non-S4 baseline entries = 0; gate green.
 
