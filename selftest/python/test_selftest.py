@@ -207,6 +207,191 @@ def test_ca22_declared_mechanism_dir_missing_fails_loudly(tmp_path: Path) -> Non
     ]
 
 
+def _findings_view(found: list[Finding]) -> list[tuple[str, str, int, str]]:
+    return [(f.rule_id, f.path.split("repo/", 1)[-1], f.line, f.what) for f in found]
+
+
+@pytest.mark.parametrize(
+    "extra_import,passes",
+    [("import asyncpg\n", False), ("from pydantic import BaseModel\n", True)],
+)
+def test_ca22_mechanism_third_party_import_only_from_the_everywhere_list(
+    tmp_path: Path, extra_import: str, passes: bool
+) -> None:
+    found = run_all(_mechanism_repo(tmp_path, extra_import), MECHANISM)
+    failure = (
+        "CA-22",
+        "app/infrastructure/write_behind/write_behind_buffer.py",
+        1,
+        "mechanism dir `infrastructure/write_behind` imports third-party `asyncpg`; a mechanism is "
+        "stdlib-only",
+    )
+    expected = [] if passes else [failure]
+    assert _findings_view(found) == expected
+
+
+_BAD_MECHANISM_ENTRY = (
+    "must be a sub-dir of infrastructure/ disjoint from providers/, repositories/ and generated dirs"
+)
+
+
+@pytest.mark.parametrize(
+    "entries,bad_entry",
+    [
+        (["infrastructure"], "infrastructure"),
+        (["utils"], "utils"),
+        (["infrastructure/providers/x"], "infrastructure/providers/x"),
+        (["infrastructure/repositories"], "infrastructure/repositories"),
+        (["infrastructure/sqlc/inner"], "infrastructure/sqlc/inner"),
+        (["infrastructure/settings"], "infrastructure/settings"),
+        (["infrastructure/write_behind", "infrastructure/write_behind/"], "infrastructure/write_behind"),
+    ],
+)
+def test_ca22_invalid_mechanism_dir_entry_is_a_config_finding(
+    tmp_path: Path, entries: list[str], bad_entry: str
+) -> None:
+    root = _mechanism_repo(tmp_path)
+    config = Config(mechanism_dirs=entries, generated_dirs=["infrastructure/sqlc"])
+    found = [f for f in run_all(root, config) if f.line == 0]
+    assert _findings_view(found) == [
+        ("CA-22", f"app/{bad_entry}", 0, f"mechanism dir `{bad_entry}` {_BAD_MECHANISM_ENTRY}")
+    ]
+
+
+def test_ca22_whole_infrastructure_as_mechanism_dir_keeps_the_loose_file_check(tmp_path: Path) -> None:
+    found = run_all(_mechanism_repo(tmp_path), Config(mechanism_dirs=["infrastructure"]))
+    assert [(f.rule_id, f.path.split("app/", 1)[1], f.line) for f in found] == [
+        ("CA-22", "infrastructure", 0),
+        ("CA-22", "infrastructure/write_behind/write_behind_buffer.py", 1),
+    ]
+
+
+_IMPORTS_MECHANISM = "from app.infrastructure.write_behind.write_behind_buffer import WriteBehindBuffer\n"
+
+
+@pytest.mark.parametrize(
+    "rel,passes",
+    [
+        ("infrastructure/providers/buffered_provider.py", False),
+        ("infrastructure/repositories/buffered_repository.py", True),
+        ("bootstrap/buffer_wiring.py", True),
+    ],
+)
+def test_ca22_only_repositories_compose_a_mechanism(tmp_path: Path, rel: str, passes: bool) -> None:
+    root = _mechanism_repo(tmp_path)
+    (root / "app" / rel).write_text(
+        _IMPORTS_MECHANISM
+        + "\n\nclass Buffered:\n    def __init__(self, buffer: WriteBehindBuffer[int]) -> None:\n"
+        "        self._buffer = buffer\n"
+    )
+    found = run_all(root, MECHANISM)
+    failure = (
+        "CA-22",
+        f"app/{rel}",
+        1,
+        "provider imports mechanism `infrastructure/write_behind`; only repositories compose a mechanism",
+    )
+    expected = [] if passes else [failure]
+    assert _findings_view(found) == expected
+
+
+def test_ca22_generated_code_importing_a_mechanism_fails(tmp_path: Path) -> None:
+    root = _mechanism_repo(tmp_path)
+    gen = root / "app" / "infrastructure" / "sqlc"
+    gen.mkdir()
+    (gen / "queries.py").write_text(_IMPORTS_MECHANISM)
+    config = Config(mechanism_dirs=MECHANISM.mechanism_dirs, generated_dirs=["infrastructure/sqlc"])
+    found = run_all(root, config)
+    assert [(f.rule_id, f.path.split("repo/", 1)[-1]) for f in found] == [
+        ("CA-22", "app/infrastructure/sqlc/queries.py")
+    ]
+
+
+# ---- relative imports resolve against the importing file's package ----
+
+
+def test_relative_import_of_a_port_from_a_handler_is_ca16(tmp_path: Path) -> None:
+    import shutil
+
+    root = tmp_path / "repo"
+    shutil.copytree(FIXTURES / "clean_ok", root)
+    handler = root / "app" / "interfaces" / "http" / "ok_http_handler.py"
+    handler.parent.mkdir()
+    handler.write_text(
+        "from ...use_cases.ports import OkPort\n\n\nclass OkHttpHandler:\n"
+        "    def __init__(self, port: OkPort) -> None:\n        self._port = port\n"
+    )
+    assert _findings_view(run_all(root)) == [
+        (
+            "CA-16",
+            "app/interfaces/http/ok_http_handler.py",
+            1,
+            "interfaces imports `app.use_cases.ports` directly",
+        )
+    ]
+
+
+def test_relative_import_of_the_domain_from_a_mechanism_is_ca22(tmp_path: Path) -> None:
+    found = run_all(_mechanism_repo(tmp_path, "from ...domain.ok import OkEntity\n"), MECHANISM)
+    assert [(f.rule_id, f.line, f.what) for f in found] == [
+        (
+            "CA-22",
+            1,
+            "mechanism dir `infrastructure/write_behind` imports `app.domain.ok`; a mechanism knows no "
+            "store, entity or port",
+        )
+    ]
+
+
+def test_relative_import_of_a_sibling_inside_a_mechanism_passes(tmp_path: Path) -> None:
+    root = _mechanism_repo(tmp_path, "from . import buffer_limits\n")
+    (root / "app" / "infrastructure" / "write_behind" / "buffer_limits.py").write_text("import math\n")
+    assert run_all(root, MECHANISM) == []
+
+
+def test_relative_import_inside_a_ports_package_init_stays_clean(tmp_path: Path) -> None:
+    import shutil
+
+    root = tmp_path / "repo"
+    shutil.copytree(FIXTURES / "clean_ok", root)
+    (root / "app" / "use_cases" / "ports" / "__init__.py").write_text("from .ok_port import OkPort\n")
+    assert run_all(root) == []
+
+
+# ---- a subscripted or dotted Protocol base is still a Protocol ----
+
+_GENERIC_PORT = """import typing
+from typing import Protocol, TypeVar
+
+T = TypeVar("T")
+
+
+class {name}({base}):
+    def get(self, key: {param}) -> T: ...
+"""
+
+
+def _port_tree(tmp_path: Path, base: str, param: str) -> Path:
+    import shutil
+
+    root = tmp_path / "repo"
+    shutil.copytree(FIXTURES / "clean_ok", root)
+    source = _GENERIC_PORT.format(name="LookupPort", base=base, param=param)
+    (root / "app" / "use_cases" / "ports" / "lookup_port.py").write_text(source)
+    return root
+
+
+@pytest.mark.parametrize("base", ["Protocol[T]", "typing.Protocol[T]", "typing.Protocol"])
+def test_subscripted_or_dotted_protocol_without_init_passes_ca05(tmp_path: Path, base: str) -> None:
+    assert run_all(_port_tree(tmp_path, base, "str")) == []
+
+
+@pytest.mark.parametrize("base", ["Protocol[T]", "typing.Protocol"])
+def test_subscripted_or_dotted_protocol_port_with_a_tuple_fails_ca11(tmp_path: Path, base: str) -> None:
+    found = run_all(_port_tree(tmp_path, base, "tuple[str, int]"))
+    assert [(f.rule_id, f.symbol) for f in found] == [("CA-11", "LookupPort.get")]
+
+
 def test_ring_discovery_scans_nested_feature_folders(tmp_path: Path) -> None:
     """Packet item 4: feature subfolders (`use_cases/<feature>/`) must be recognised as the
     use_cases ring through the existing directory glob — proven by seeding a violation two levels

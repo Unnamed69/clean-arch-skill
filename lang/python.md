@@ -15,7 +15,7 @@ just needs the two `Config` fields set once.
 | domain | `app/domain/entities/`, `app/domain/identity/` | what stays true without this service (CA-20); no `rules/` grab-bag |
 | use_cases | `app/use_cases/<feature>/`, `app/use_cases/<feature>/policies/`, `app/use_cases/ports/`, `app/use_cases/dto/` | a feature folder holds its interactors (verb-first: `CreateGreeting`); its `policies/` subpackage holds the pure policies they compose (role noun: `GreetingRenderer`); cross-cutting interactors at the root; ports own the records crossing them |
 | interfaces | `app/interfaces/http/handlers/` (or `cli/`, `grpc/`…); `app/interfaces/scheduling/` for timers / queue consumers (CA-17) | sibling of infrastructure; triggers are driving adapters like handlers |
-| infrastructure | `app/infrastructure/providers/`, `app/infrastructure/repositories/`, `app/infrastructure/settings.py` | sibling of interfaces; nothing else (CA-22) |
+| infrastructure | `app/infrastructure/providers/`, `app/infrastructure/repositories/`, `app/infrastructure/<mechanism>/` (declared in `Config.mechanism_dirs`), `app/infrastructure/settings.py` | sibling of interfaces; nothing else (CA-22). A mechanism is stdlib-only machinery composed by repositories only. An adapter needing another store's capability takes a narrow Protocol owned by the consumer, satisfied structurally by the concrete repository, wired in bootstrap — never an import of it |
 | bootstrap | `app/bootstrap/` | `wire()` + `Container` + `Server` |
 | main | `app/main.py` | entry point; the one free-function exemption besides `utils/` |
 
@@ -32,9 +32,9 @@ just needs the two `Config` fields set once.
 | Composition root | `ContainerBuilder.wire() -> Container` (sync `def`, no I/O) + `Container.start()`/`Container.aclose()` (async, own the lifecycle) |
 | Entry point | `app/main.py`, one `def main() -> None`, called under `if __name__ == "__main__":` |
 
-## Registration points (RP-1…RP-7) — where they live in this repo
+## Registration points (RP-1…RP-8) — where they live in this repo
 
-All seven live in ONE place: the `Config` dataclass at the top of
+All eight live in ONE place: the `Config` dataclass at the top of
 `tests/architecture/arch_checks.py`.
 
 | Id | Config field(s) |
@@ -46,6 +46,7 @@ All seven live in ONE place: the `Config` dataclass at the top of
 | RP-5 | `Config.wiring_module` |
 | RP-6 | `Config.generated_dirs` |
 | RP-7 | `PROJECT_PLACEMENTS` (right below `Config`; `project_config()` puts it into `Config.placements`) + `Config.banned_type_suffixes` |
+| RP-8 | `Config.mechanism_dirs` (mechanism dir, e.g. `"infrastructure/write_behind"`). Forgotten → its files are CA-22 loose modules; stale → CA-22 "matches no source file"; invalid (not strictly under `infrastructure/`, overlapping `providers_dir`/`repositories_dir`/a generated dir/the settings module, or a duplicate) → CA-22 config finding at line 0, and the entry widens nothing |
 
 A project whose layout differs from the template does not edit `arch_checks.py` — it passes
 `--config path/to/overrides.json` with the same key names, or copies `arch_checks.py` in and edits
@@ -75,9 +76,10 @@ project owns its copy after `init`).
 | CA-17 triggers-outside-use-cases | `check_ca_17` (a `<Thing>Timer` in `app/interfaces/scheduling/` is outside its `use_cases/` scope) | `pytest tests/architecture -k CA-17` |
 | CA-18 queries-outside-code (recommended) | `check_ca_18` — returns `None` (n/a, never FAIL) unless `Config.queries_dir` is set | `pytest tests/architecture -k CA-18` |
 | CA-19 support-helpers-typechecked (recommended) | `test_ca_19_test_support_helpers_match_the_signatures_they_call` in `test_architecture.py` directly (needs mypy — NOT in `arch_checks.py`, which stays stdlib-only) | `mypy tests/support/` |
+| strict typing (recommended) | a test in `test_architecture.py` running `mypy --disallow-untyped-defs --disallow-incomplete-defs app/` over the whole source root, output unfiltered, asserting exit 0 (chat-v2: `test_app_type_checks_with_every_def_annotated`). Needs mypy, so NOT in `arch_checks.py` | `mypy --disallow-untyped-defs --disallow-incomplete-defs app/` |
 | CA-20 domain-holds-enterprise-knowledge | review — list domain classes with their consumers; a class consumed by one feature only is a finding (no check function, no cheap mechanical proof) | n/a — inspect `app/domain/` by reading |
 | CA-21 adapters-take-data-not-policy | `check_ca_21` — providers/repositories/mechanism dirs may import `use_cases` only through `ports`/`dto`/`errors`/`config` | `pytest tests/architecture -k CA-21` |
-| CA-22 infrastructure-holds-only-adapters | `check_ca_22` — every `.py` under `app/infrastructure/` is in `Config.providers_dir`/`repositories_dir`/`generated_dirs`/`mechanism_dirs`, is `Config.settings_module`, or is `infrastructure/__init__.py`; a `mechanism_dirs` file importing any first-party module outside `utils/` and its own dir (type-only included) fails, and so does a declared dir with no file | `pytest tests/architecture -k CA-22` |
+| CA-22 infrastructure-holds-only-adapters | `check_ca_22` — every `.py` under `app/infrastructure/` is in `Config.providers_dir`/`repositories_dir`/`generated_dirs`/`mechanism_dirs`, is `Config.settings_module`, or is `infrastructure/__init__.py`; a `mechanism_dirs` file importing any first-party module outside `utils/` and its own dir (type-only included) or any third-party module outside `thirdparty_allow_everywhere` fails; a file under `providers_dir` or a generated dir importing a mechanism fails (only repositories compose one; bootstrap may wire it); a declared dir with no file, and an invalid entry (RP-8), fail too | `pytest tests/architecture -k CA-22` |
 | CA-23 placement-manifest | `check_ca_23`. It returns `None` (N/A) when `Config.placements` is empty. Otherwise every `.py` under `src_root` (minus generated dirs) must match a row, first match wins, globs repo-root relative (`glob_regex`: `*` never crosses `/`, `**/` = zero or more dirs). Public top-level `class`/`type` names must fullmatch the row's `class_names` (`None` = not policed, `NO_CLASSES` = `(?!)`). No class anywhere may end in `banned_type_suffixes` (a leading `_` is ignored). Every row must match a file. The template's own manifest is `PROJECT_PLACEMENTS`: the pytest wrapper uses `project_config()`, and the CLI uses it only when `--root` is this project. Use cases get two rows per feature, `app/use_cases/*/policies/*.py` → `POLICY_NAME` (template: `\w+(Renderer)`) before `app/use_cases/*/*.py` → `INTERACTOR_NAME` (template: `(Create)\w+`); both are closed allow-lists holding only the template's own words, extended deliberately, in review (`\w+Coordinator`, further verbs / role nouns). A policy sub-package (`policies/<builder>/*.py`) needs its own row. | `pytest tests/architecture -k CA-23` |
 
 Everything else in `rules.md` for each rule (the "why", the smell, the full fix) is prose; the

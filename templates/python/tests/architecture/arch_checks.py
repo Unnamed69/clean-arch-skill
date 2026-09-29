@@ -120,10 +120,14 @@ class Config:
     # RP-6: generated-code directories, exempt from every hand-written-code check, by directory.
     generated_dirs: list[str] = field(default_factory=list)
 
-    # CA-22: infrastructure MECHANISM dirs (relative to src_root, e.g. "infrastructure/write_behind"):
-    # tech-agnostic, stdlib-only code shared by adapters. A file here satisfies CA-22's placement,
-    # but may import no first-party module outside utils/ (a mechanism knows no store, entity or
-    # port). A declared dir that matches no file fails loudly. Empty by default.
+    # RP-8 / CA-22: infrastructure MECHANISM dirs (relative to src_root, e.g.
+    # "infrastructure/write_behind"): tech-agnostic, stdlib-only code composed by repositories.
+    # A file here satisfies CA-22's placement, but may import no first-party module outside utils/
+    # (a mechanism knows no store, entity or port) and no third-party module outside
+    # `thirdparty_allow_everywhere`; providers and generated code may not import it. Each entry
+    # must sit strictly under infrastructure/, disjoint from providers_dir, repositories_dir,
+    # generated dirs and the settings module. A declared dir that matches no file fails loudly.
+    # Empty by default.
     mechanism_dirs: list[str] = field(default_factory=list)
 
     # The one free function CA-06 allow-lists besides utils/ and generated dirs.
@@ -192,7 +196,9 @@ class Config:
 NO_CLASSES = r"(?!)"
 # Values (entities): any PascalCase name that does not read as an adapter or trigger.
 NOT_AN_ADAPTER = r"(?!\w*(Provider|Repository|Handler|Timer|Consumer|Guard|Mapper)$)[A-Z]\w*"
-# Ports name the abstraction (`GreetingStore`), never an implementation role.
+# Ports name the abstraction (`GreetingStore`), never an implementation role. Adopters prepend
+# their tech prefixes as a lookahead, e.g. `(?!Postgres|OpenSearch|Redis)`, so a port named for
+# its technology (`PostgresGreetingStore`) fails too.
 PORT_NAME = r"(?!\w*(Provider|Handler|Timer|Consumer|Guard|Mapper)$)[A-Z]\w*"
 # Pure policies under `use_cases/<feature>/policies/`: named for their role noun. A new role noun
 # (`Fuser`, `Builder`, `Validator`, `Rules`…) is added here deliberately, in review.
@@ -330,6 +336,15 @@ class Ctx:
     def relpath(self, path: Path) -> str:
         return path.relative_to(self.repo_root).as_posix()
 
+    def package_of(self, path: Path) -> str:
+        """Dotted package a file's relative imports resolve against; `__init__.py` is its own."""
+        parts = path.relative_to(self.src_root).parent.parts
+        return ".".join([self.config.root_package, *parts])
+
+    def imports(self, path: Path) -> list[ImportEdge]:
+        """`collect_imports` for one source file, relative imports resolved."""
+        return collect_imports(self.tree(path), self.package_of(path))
+
     # ---- ring classification ----
 
     def ring_of_path(self, path: Path) -> str:
@@ -379,10 +394,13 @@ class ImportEdge:
     type_only: bool
 
 
-def collect_imports(tree: ast.Module) -> list[ImportEdge]:
+def collect_imports(tree: ast.Module, package: str | None = None) -> list[ImportEdge]:
     """Direct imports only (no transitive resolution — matches `exclude_type_checking_imports`
     plus a direct-edge scan, same shape import-linter's `layers`/`forbidden` contracts check).
-    Relative imports (`from . import x`) are same-package by construction and are skipped."""
+    `package` is the importing file's dotted package (`Ctx.package_of`); relative imports resolve
+    against it (`from ..x import Y` -> `<parent>.x`; `from .. import a, b` -> one edge per alias,
+    `<parent>.a`). Without `package`, or when a relative import climbs above the top package, the
+    relative import is dropped."""
     type_checking_ids: set[int] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.If):
@@ -399,11 +417,29 @@ def collect_imports(tree: ast.Module) -> list[ImportEdge]:
             for alias in node.names:
                 edges.append(ImportEdge(alias.name, node.lineno, type_only))
         elif isinstance(node, ast.ImportFrom):
-            if node.level and node.level > 0:
+            if not node.level:
+                if node.module:
+                    edges.append(ImportEdge(node.module, node.lineno, type_only))
+                continue
+            base = _relative_base(package, node.level)
+            if base is None:
                 continue
             if node.module:
-                edges.append(ImportEdge(node.module, node.lineno, type_only))
+                edges.append(ImportEdge(f"{base}.{node.module}", node.lineno, type_only))
+            else:
+                edges += [ImportEdge(f"{base}.{alias.name}", node.lineno, type_only) for alias in node.names]
     return edges
+
+
+def _relative_base(package: str | None, level: int) -> str | None:
+    """The package a level-`level` relative import starts from, or None when unknown or above
+    the top package."""
+    if not package:
+        return None
+    parts = package.split(".")
+    if level - 1 >= len(parts):
+        return None
+    return ".".join(parts[: len(parts) - (level - 1)])
 
 
 def is_stdlib(module: str) -> bool:
@@ -421,7 +457,7 @@ def check_ca_01(ctx: Ctx) -> list[Finding]:
         src_ring = ctx.ring_of_path(path)
         if ctx.rank(src_ring) is None:
             continue
-        for edge in collect_imports(ctx.tree(path)):
+        for edge in ctx.imports(path):
             if edge.type_only:
                 continue
             tgt_ring = ctx.ring_of_module(edge.module)
@@ -466,7 +502,7 @@ def check_ca_02(ctx: Ctx) -> list[Finding]:
         if ring not in ("domain", "use_cases"):
             continue
         allow = ctx.allowed_thirdparty(ring)
-        for edge in collect_imports(ctx.tree(path)):
+        for edge in ctx.imports(path):
             if edge.type_only or ctx.ring_of_module(edge.module) is not None:
                 continue
             top = edge.module.split(".")[0]
@@ -498,7 +534,7 @@ def check_ca_03(ctx: Ctx) -> list[Finding]:
             continue
         # stdlib + the everywhere list only; utils has no per-ring list (CA-03).
         allow = {e["module"] for e in ctx.config.thirdparty_allow_everywhere}
-        for edge in collect_imports(ctx.tree(path)):
+        for edge in ctx.imports(path):
             if edge.type_only:
                 continue
             top = edge.module.split(".")[0]
@@ -529,7 +565,7 @@ def check_ca_04(ctx: Ctx) -> list[Finding]:
     for path in ctx.py_files():
         if ctx.ring_of_path(path) != "use_cases":
             continue
-        for edge in collect_imports(ctx.tree(path)):
+        for edge in ctx.imports(path):
             if edge.type_only:
                 continue
             if ctx.ring_of_module(edge.module) == "infrastructure":
@@ -580,14 +616,24 @@ def _is_dataclass_decorated(cls: ast.ClassDef) -> bool:
     return False
 
 
+def _base_root(expr: ast.expr) -> str | None:
+    """The class name a base expression names: `Protocol[T]` -> `Protocol`,
+    `typing.Protocol` -> `Protocol`; None for anything else."""
+    if isinstance(expr, ast.Subscript):
+        return _base_root(expr.value)
+    if isinstance(expr, ast.Attribute):
+        return expr.attr
+    if isinstance(expr, ast.Name):
+        return expr.id
+    return None
+
+
 def _base_names(cls: ast.ClassDef) -> list[str]:
-    names = []
-    for base in cls.bases:
-        if isinstance(base, ast.Name):
-            names.append(base.id)
-        elif isinstance(base, ast.Attribute):
-            names.append(base.attr)
-    return names
+    return [name for name in map(_base_root, cls.bases) if name is not None]
+
+
+def _is_protocol(cls: ast.ClassDef) -> bool:
+    return "Protocol" in _base_names(cls)
 
 
 def _has_init(cls: ast.ClassDef) -> bool:
@@ -682,7 +728,7 @@ def check_ca_07(ctx: Ctx) -> list[Finding]:
     for path in ctx.py_files():
         rel = path.relative_to(ctx.src_root).as_posix()
         if rel.startswith(providers_prefix):
-            for edge in collect_imports(ctx.tree(path)):
+            for edge in ctx.imports(path):
                 if edge.type_only:
                     continue
                 if edge.module == repo_module_prefix.rstrip(".") or edge.module.startswith(
@@ -700,7 +746,7 @@ def check_ca_07(ctx: Ctx) -> list[Finding]:
                         )
                     )
         elif rel.startswith(repositories_prefix):
-            for edge in collect_imports(ctx.tree(path)):
+            for edge in ctx.imports(path):
                 if edge.type_only or ctx.ring_of_module(edge.module) is not None:
                     continue
                 top = edge.module.split(".")[0]
@@ -726,7 +772,7 @@ def check_ca_07(ctx: Ctx) -> list[Finding]:
     for path in ctx.py_files():
         if ctx.ring_of_path(path) != "interfaces":
             continue
-        for edge in collect_imports(ctx.tree(path)):
+        for edge in ctx.imports(path):
             if edge.type_only or ctx.ring_of_module(edge.module) is not None:
                 continue
             top = edge.module.split(".")[0]
@@ -767,7 +813,7 @@ def check_ca_08(ctx: Ctx) -> list[Finding]:
         )
         if allowed:
             continue
-        for edge in collect_imports(ctx.tree(path)):
+        for edge in ctx.imports(path):
             if edge.type_only:
                 continue
             if edge.module == settings_mod or edge.module.startswith(settings_mod + "."):
@@ -860,7 +906,7 @@ def check_ca_11(ctx: Ctx) -> list[Finding]:
         for cls in ctx.tree(path).body:
             if not isinstance(cls, ast.ClassDef):
                 continue
-            if not any(isinstance(b, ast.Name) and b.id == "Protocol" for b in cls.bases):
+            if not _is_protocol(cls):
                 continue
             for method in cls.body:
                 if not isinstance(method, ast.FunctionDef | ast.AsyncFunctionDef):
@@ -974,7 +1020,7 @@ def _port_declared_names(path: Path) -> set[str]:
     for cls in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
         if not isinstance(cls, ast.ClassDef):
             continue
-        is_protocol = any(isinstance(b, ast.Name) and b.id == "Protocol" for b in cls.bases)
+        is_protocol = _is_protocol(cls)
         for member in cls.body:
             if isinstance(member, ast.FunctionDef | ast.AsyncFunctionDef) and not member.name.startswith("_"):
                 names.add(member.name)
@@ -1086,7 +1132,7 @@ def check_ca_16(ctx: Ctx) -> list[Finding]:
     for path in ctx.py_files():
         if ctx.ring_of_path(path) != "interfaces":
             continue
-        for edge in collect_imports(ctx.tree(path)):
+        for edge in ctx.imports(path):
             if edge.type_only:
                 continue
             if any(edge.module == m or edge.module.startswith(m + ".") for m in forbidden):
@@ -1270,7 +1316,7 @@ def check_ca_21(ctx: Ctx) -> list[Finding]:
         rel = path.relative_to(ctx.src_root).as_posix()
         if not rel.startswith(scoped_prefixes):
             continue
-        for edge in collect_imports(ctx.tree(path)):
+        for edge in ctx.imports(path):
             if edge.type_only:
                 continue
             if ctx.ring_of_module(edge.module) != "use_cases":
@@ -1307,25 +1353,83 @@ def _ca22_allowed_prefixes(ctx: Ctx) -> tuple[set[str], list[str]]:
     exact = {f"{infra}/__init__.py"}
     prefixes = [ctx.config.providers_dir + "/", ctx.config.repositories_dir + "/"]
     prefixes += [d.rstrip("/") + "/" for d in ctx.config.generated_dirs]
-    prefixes += [d.rstrip("/") + "/" for d in ctx.config.mechanism_dirs]
-    root = ctx.config.root_package
-    settings = ctx.config.settings_module
-    if settings.startswith(root + "."):
-        settings_rel = settings[len(root) + 1 :].replace(".", "/")
+    prefixes += [d + "/" for d in _valid_mechanism_dirs(ctx)]
+    settings_rel = _settings_rel(ctx)
+    if settings_rel is not None:
         exact.add(settings_rel + ".py")
         prefixes.append(settings_rel + "/")
     return exact, prefixes
+
+
+def _settings_rel(ctx: Ctx) -> str | None:
+    """The settings module as a path relative to `src_root`, without `.py`."""
+    root = ctx.config.root_package
+    settings = ctx.config.settings_module
+    if not settings.startswith(root + "."):
+        return None
+    return settings[len(root) + 1 :].replace(".", "/")
+
+
+def _overlaps(a: str, b: str) -> bool:
+    return a == b or a.startswith(b + "/") or b.startswith(a + "/")
+
+
+def _mechanism_dir_problems(ctx: Ctx) -> list[tuple[int, str, str]]:
+    """(index, entry, fix) for every `mechanism_dirs` entry that is not strictly under the
+    infrastructure ring, overlaps an adapter/generated/settings home, or repeats an earlier one."""
+    infra = ctx.config.arch_rings["infrastructure"]["path"].rstrip("/")
+    reserved = [ctx.config.providers_dir, ctx.config.repositories_dir, *ctx.config.generated_dirs]
+    settings_rel = _settings_rel(ctx)
+    if settings_rel is not None:
+        reserved.append(settings_rel)
+    reserved = [r.rstrip("/") for r in reserved]
+    problems, seen = [], set()
+    for index, entry in enumerate(d.rstrip("/") for d in ctx.config.mechanism_dirs):
+        if entry in seen:
+            problems.append((index, entry, "delete the duplicate Config.mechanism_dirs entry"))
+            continue
+        seen.add(entry)
+        outside_infra = not entry.startswith(infra + "/")
+        if outside_infra or any(_overlaps(entry, r) for r in reserved):
+            fix = f"point the Config.mechanism_dirs entry at its own dir under {infra}/, or delete it"
+            problems.append((index, entry, fix))
+    return problems
+
+
+def _valid_mechanism_dirs(ctx: Ctx) -> list[str]:
+    """`mechanism_dirs` minus every invalid entry: an invalid one widens nothing."""
+    invalid = {index for index, _, _ in _mechanism_dir_problems(ctx)}
+    entries = (d.rstrip("/") for d in ctx.config.mechanism_dirs)
+    return [entry for index, entry in enumerate(entries) if index not in invalid]
+
+
+def _ca22_mechanism_config_findings(ctx: Ctx) -> list[Finding]:
+    infra = ctx.config.arch_rings["infrastructure"]["path"].rstrip("/")
+    return [
+        Finding(
+            "CA-22",
+            "infrastructure-holds-only-adapters",
+            f"{ctx.config.src_root}/{entry}",
+            0,
+            f"mechanism dir `{entry}` must be a sub-dir of {infra}/ disjoint from providers/, "
+            "repositories/ and generated dirs",
+            fix,
+            symbol=entry,
+        )
+        for _, entry, fix in _mechanism_dir_problems(ctx)
+    ]
 
 
 def _ca22_mechanism_findings(ctx: Ctx) -> list[Finding]:
     """The tripwire that pays for the `mechanism_dirs` widening: a declared dir that matches no
     source file fails (a moved dir must not pass empty), and a file in one may import no
     first-party module outside utils/ or its own dir — no domain, use case, interface, bootstrap,
-    provider, repository, generated code, settings, or another mechanism dir."""
+    provider, repository, generated code, settings, or another mechanism dir — and no third-party
+    module outside `thirdparty_allow_everywhere`."""
     findings = []
     root = ctx.config.root_package
-    for mech in ctx.config.mechanism_dirs:
-        mech = mech.rstrip("/")
+    everywhere = {e["module"] for e in ctx.config.thirdparty_allow_everywhere}
+    for mech in _valid_mechanism_dirs(ctx):
         own_module = root + "." + mech.replace("/", ".")
         files = [p for p in ctx.py_files() if p.relative_to(ctx.src_root).as_posix().startswith(mech + "/")]
         if not files:
@@ -1341,9 +1445,12 @@ def _ca22_mechanism_findings(ctx: Ctx) -> list[Finding]:
                 )
             )
         for path in files:
-            for edge in collect_imports(ctx.tree(path)):
+            for edge in ctx.imports(path):
                 ring = ctx.ring_of_module(edge.module)
-                if ring is None or ring == "utils":
+                if ring is None:
+                    findings += _ca22_mechanism_thirdparty_finding(ctx, path, mech, edge, everywhere)
+                    continue
+                if ring == "utils":
                     continue
                 if edge.module == own_module or edge.module.startswith(own_module + "."):
                     continue
@@ -1355,11 +1462,64 @@ def _ca22_mechanism_findings(ctx: Ctx) -> list[Finding]:
                         edge.lineno,
                         f"mechanism dir `{mech}` imports `{edge.module}`; a mechanism knows no store, "
                         "entity or port",
-                        "move the store/entity/port knowledge into an adapter under repositories/ or "
-                        "providers/ that composes the mechanism",
+                        "move the store/entity/port knowledge into an adapter under repositories/ "
+                        "that composes the mechanism",
                         symbol=path.stem,
                     )
                 )
+    return findings
+
+
+def _ca22_mechanism_thirdparty_finding(
+    ctx: Ctx, path: Path, mech: str, edge: ImportEdge, everywhere: set[str]
+) -> list[Finding]:
+    top = edge.module.split(".")[0]
+    if is_stdlib(top) or top in everywhere:
+        return []
+    return [
+        Finding(
+            "CA-22",
+            "infrastructure-holds-only-adapters",
+            ctx.relpath(path),
+            edge.lineno,
+            f"mechanism dir `{mech}` imports third-party `{top}`; a mechanism is stdlib-only",
+            "move the SDK use into a provider and hand the mechanism a narrow Protocol it owns, "
+            "satisfied by the composing repository",
+            symbol=path.stem,
+        )
+    ]
+
+
+def _ca22_provider_imports_mechanism_findings(ctx: Ctx) -> list[Finding]:
+    """Only repositories compose a mechanism: a provider or generated file importing a declared
+    mechanism dir fails. Bootstrap may import it to wire it; inner rings and interfaces are
+    already barred from infrastructure by CA-01."""
+    root = ctx.config.root_package
+    mechs = [(m, root + "." + m.replace("/", ".")) for m in _valid_mechanism_dirs(ctx)]
+    if not mechs:
+        return []
+    providers = ctx.config.providers_dir.rstrip("/") + "/"
+    scanned = [p for p in ctx.py_files() if p.relative_to(ctx.src_root).as_posix().startswith(providers)]
+    for gen in ctx.config.generated_dirs:
+        gen_path = ctx.src_root / gen.rstrip("/")
+        scanned += sorted(gen_path.rglob("*.py")) if gen_path.is_dir() else []
+    findings = []
+    for path in scanned:
+        for edge in ctx.imports(path):
+            for mech, module in mechs:
+                if edge.module == module or edge.module.startswith(module + "."):
+                    findings.append(
+                        Finding(
+                            "CA-22",
+                            "infrastructure-holds-only-adapters",
+                            ctx.relpath(path),
+                            edge.lineno,
+                            f"provider imports mechanism `{mech}`; only repositories compose a mechanism",
+                            "compose the mechanism in a repository under repositories/ and wire it in "
+                            "bootstrap; the provider only opens the service",
+                            symbol=path.stem,
+                        )
+                    )
     return findings
 
 
@@ -1368,7 +1528,9 @@ def check_ca_22(ctx: Ctx) -> list[Finding]:
     generated dir, a mechanism dir, or is the settings module (rules.md CA-22). A loose module
     anywhere else sits outside every import contract that scopes those subdirectories (CA-07,
     CA-08, CA-21)."""
-    findings = _ca22_mechanism_findings(ctx)
+    findings = _ca22_mechanism_config_findings(ctx)
+    findings += _ca22_mechanism_findings(ctx)
+    findings += _ca22_provider_imports_mechanism_findings(ctx)
     exact, prefixes = _ca22_allowed_prefixes(ctx)
     for path in ctx.py_files():
         if ctx.ring_of_path(path) != "infrastructure":
@@ -1382,11 +1544,13 @@ def check_ca_22(ctx: Ctx) -> list[Finding]:
                 "infrastructure-holds-only-adapters",
                 ctx.relpath(path),
                 1,
-                f"`{rel}` sits outside providers/, repositories/, generated code and settings",
+                f"`{rel}` sits outside providers/, repositories/, generated code, declared mechanism dirs and settings",
                 "lifecycle/SDK -> providers/; implements a port over a provider -> repositories/; "
-                "triggers a use case -> interfaces/<trigger>/; needs a repository from a provider -> "
-                "a narrow Protocol the provider owns, wired in bootstrap; generated code -> "
-                "Config.generated_dirs (RP-6)",
+                "triggers a use case -> interfaces/<trigger>/; tech-agnostic machinery shared by "
+                "repositories -> a declared mechanism dir (`mechanism_dirs`); an adapter needing "
+                "another store's capability -> a narrow Protocol owned by the consumer, satisfied "
+                "structurally by the concrete repository, wired in bootstrap — never an import of "
+                "it; generated code -> Config.generated_dirs (RP-6)",
                 symbol=path.stem,
             )
         )
