@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Clean Architecture checks for Python — stdlib only (ast, sys, pathlib, re, argparse, json).
+"""Clean Architecture checks for Python — stdlib only (ast, sys, pathlib, re, argparse, json,
+subprocess: CA-24 shells out to `git` when it is on PATH).
 
 Single source of truth for every mechanical CA-xx tripwire (`references/rules.md` in the
 `clean-arch` skill). Runs standalone (`python3 arch_checks.py --root <repo>`) so it audits ANY
@@ -9,7 +10,7 @@ The layer/import-contract check (CA-01 and friends) is implemented here by walki
 `ast.ImportFrom` nodes and classifying each imported module by which RING DIRECTORY it lives
 under — it does not use or require `import-linter`.
 
-Registration points (RP-1..RP-7, `references/enforcement-and-hooks.md`) all live in one place:
+Registration points (RP-1..RP-8, `references/enforcement-and-hooks.md`) all live in one place:
 the `Config` block right below. Nothing else in this file is a registration point; every check
 discovers code by globbing a ring directory.
 """
@@ -20,12 +21,15 @@ import argparse
 import ast
 import json
 import re
+import shutil
+import subprocess
 import sys
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import TypeGuard
 
 # =====================================================================================
-# Config — EVERY registration point lives here and nothing else does (RP-1..RP-7).
+# Config — EVERY registration point lives here and nothing else does (RP-1..RP-8).
 # Override any of it with `--config <json>` (same key names) for a repo whose layout differs.
 # =====================================================================================
 
@@ -190,6 +194,13 @@ class Config:
     # CA-23: type-name suffixes banned everywhere once placements are adopted — a `*Driver` is a
     # DB/SDK client word, a `*Scheduler` hid a timer inside a use case (rules.md CA-17).
     banned_type_suffixes: list[str] = field(default_factory=lambda: ["Driver", "Scheduler"])
+
+    # CA-24: the project build files (relative to the repo root) that must not be gitignored
+    # beside every hand-written source file; a listed file that does not exist is skipped.
+    build_files: list[str] = field(default_factory=lambda: ["pyproject.toml", "uv.lock", "Dockerfile"])
+
+    # CA-25: `not (<and/or>)` is a finding. On by default; False reports CA-25 N/A.
+    negated_compound_check: bool = True
 
 
 # CA-23 name patterns reused by several PROJECT_PLACEMENTS rows.
@@ -718,6 +729,52 @@ def check_ca_06(ctx: Ctx) -> list[Finding]:
 # =====================================================================================
 
 
+def _repository_group_of_path(ctx: Ctx, path: Path) -> str | None:
+    """The `repositories_dir` sub-package (store) a file sits in; None for a file directly in it
+    (root files belong to no store — they are shared)."""
+    parts = path.relative_to(ctx.src_root / ctx.config.repositories_dir).parts
+    return parts[0] if len(parts) > 1 else None
+
+
+def _repository_group_of_module(ctx: Ctx, module: str) -> str | None:
+    """The `repositories_dir` sub-package (store) a dotted module lives in; None for the package
+    itself, a module file directly in it, or a module not under it."""
+    package = ctx.config.root_package + "." + ctx.config.repositories_dir.replace("/", ".")
+    if not module.startswith(package + "."):
+        return None
+    first = module[len(package) + 1 :].split(".")[0]
+    if (ctx.src_root / ctx.config.repositories_dir / first).is_dir():
+        return first
+    return None
+
+
+def _ca07_sibling_repository_findings(ctx: Ctx, path: Path) -> list[Finding]:
+    """A repository never imports a sibling repository (type-only imports included): a file in
+    `repositories_dir/<a>/` importing a module in `repositories_dir/<b>/`, b != a. Files directly
+    in `repositories_dir` belong to no store and are never flagged in either direction."""
+    own = _repository_group_of_path(ctx, path)
+    if own is None:
+        return []
+    findings = []
+    for edge in ctx.imports(path):
+        target = _repository_group_of_module(ctx, edge.module)
+        if target is None or target == own:
+            continue
+        findings.append(
+            Finding(
+                "CA-07",
+                "providers-and-repositories",
+                ctx.relpath(path),
+                edge.lineno,
+                f"repository `{own}` imports sibling repository `{target}`",
+                "needing another store's capability → a narrow Protocol owned by the consumer, "
+                "satisfied structurally by the concrete repository, wired in bootstrap",
+                symbol=path.stem,
+            )
+        )
+    return findings
+
+
 def check_ca_07(ctx: Ctx) -> list[Finding]:
     findings = []
     providers_prefix = ctx.config.providers_dir + "/"
@@ -746,6 +803,7 @@ def check_ca_07(ctx: Ctx) -> list[Finding]:
                         )
                     )
         elif rel.startswith(repositories_prefix):
+            findings += _ca07_sibling_repository_findings(ctx, path)
             for edge in ctx.imports(path):
                 if edge.type_only or ctx.ring_of_module(edge.module) is not None:
                     continue
@@ -936,15 +994,23 @@ def check_ca_11(ctx: Ctx) -> list[Finding]:
 # =====================================================================================
 
 
+def _is_getattr_with_default(node: ast.AST) -> TypeGuard[ast.Call]:
+    """`getattr(obj, name, default)` spelled as the bare builtin."""
+    return (
+        isinstance(node, ast.Call)
+        and len(node.args) == 3
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "getattr"
+    )
+
+
 def check_ca_12(ctx: Ctx) -> list[Finding]:
     findings = []
     for path in ctx.py_files():
         if ctx.ring_of_path(path) not in ctx.config.contract_owning_rings:
             continue
         for node in ast.walk(ctx.tree(path)):
-            if not isinstance(node, ast.Call) or len(node.args) != 3:
-                continue
-            if not (isinstance(node.func, ast.Name) and node.func.id == "getattr"):
+            if not _is_getattr_with_default(node):
                 continue
             name_arg = node.args[1]
             if isinstance(name_arg, ast.Constant) and isinstance(name_arg.value, str):
@@ -1544,7 +1610,8 @@ def check_ca_22(ctx: Ctx) -> list[Finding]:
                 "infrastructure-holds-only-adapters",
                 ctx.relpath(path),
                 1,
-                f"`{rel}` sits outside providers/, repositories/, generated code, declared mechanism dirs and settings",
+                f"`{rel}` sits outside providers/, repositories/, generated code, declared mechanism "
+                "dirs and settings",
                 "lifecycle/SDK -> providers/; implements a port over a provider -> repositories/; "
                 "triggers a use case -> interfaces/<trigger>/; tech-agnostic machinery shared by "
                 "repositories -> a declared mechanism dir (`mechanism_dirs`); an adapter needing "
@@ -1670,6 +1737,127 @@ def check_ca_23(ctx: Ctx) -> list[Finding] | None:
 
 
 # =====================================================================================
+# CA-24 sources-are-tracked (recommended — needs git; N/A outside a git work tree)
+# =====================================================================================
+
+
+def _git_work_tree_binary(repo_root: Path) -> str | None:
+    """The git binary when `repo_root` sits inside a git work tree, else None."""
+    git = shutil.which("git")
+    if git is None:
+        return None
+    probe = subprocess.run(
+        [git, "rev-parse", "--is-inside-work-tree"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if probe.returncode != 0 or probe.stdout.strip() != "true":
+        return None
+    return git
+
+
+def _ca24_tracked_candidates(ctx: Ctx) -> list[str]:
+    """Hand-written source files plus the build files that exist, repo-root relative, sorted."""
+    paths = [ctx.relpath(p) for p in ctx.py_files()]
+    paths += [name for name in ctx.config.build_files if (ctx.repo_root / name).is_file()]
+    return sorted(set(paths))
+
+
+def check_ca_24(ctx: Ctx) -> list[Finding] | None:
+    """No hand-written source file or build file matches a .gitignore rule (rules.md CA-24): an
+    ignored file imports fine locally but is missing from every clean checkout and image. One
+    `git check-ignore --stdin -v` from the repo root; None (N/A) without git or a work tree."""
+    git = _git_work_tree_binary(ctx.repo_root)
+    if git is None:
+        return None
+    paths = _ca24_tracked_candidates(ctx)
+    if not paths:
+        return []
+    result = subprocess.run(
+        [git, "check-ignore", "--stdin", "-v", "-z"],
+        cwd=ctx.repo_root,
+        input="".join(path + "\0" for path in paths),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode == 1:
+        return []
+    if result.returncode != 0:
+        return [
+            Finding(
+                "CA-24",
+                "sources-are-tracked",
+                ".gitignore",
+                0,
+                f"git check-ignore failed (exit {result.returncode}): {result.stderr.strip()}",
+                "fix the git error and rerun",
+                symbol="git-check-ignore",
+            )
+        ]
+    fields = result.stdout.split("\0")
+    findings = []
+    for i in range(0, len(fields) - 3, 4):
+        source, linenum, pattern, path = fields[i : i + 4]
+        if pattern.startswith("!"):
+            continue  # `-v` also reports a path a `!pattern` re-includes; it is not ignored
+        findings.append(
+            Finding(
+                "CA-24",
+                "sources-are-tracked",
+                path,
+                0,
+                f"`{path}` is ignored by `{source}:{linenum}:{pattern}`",
+                "rename the package after what it holds (`build_info`, not `build`) or narrow "
+                "the .gitignore pattern",
+                symbol=Path(path).stem,
+            )
+        )
+    return findings
+
+
+# =====================================================================================
+# CA-25 named-predicates-over-negated-compounds (recommended; `negated_compound_check`)
+# =====================================================================================
+
+
+def _is_negated_compound(node: ast.AST) -> TypeGuard[ast.UnaryOp]:
+    """`not (a and b)` / `not (a or b)`: a `not` whose operand is a whole and/or."""
+    return (
+        isinstance(node, ast.UnaryOp)
+        and isinstance(node.op, ast.Not)
+        and isinstance(node.operand, ast.BoolOp)
+    )
+
+
+def check_ca_25(ctx: Ctx) -> list[Finding] | None:
+    """No `not (...)` over an and/or in hand-written source (rules.md CA-25). The De Morgan form
+    (`not a or not b`) and simple mixes (`n < m and not s`) are not flagged. None (N/A) when
+    `Config.negated_compound_check` is off."""
+    if not ctx.config.negated_compound_check:
+        return None
+    findings = []
+    for path in ctx.py_files():
+        for node in ast.walk(ctx.tree(path)):
+            if _is_negated_compound(node):
+                findings.append(
+                    Finding(
+                        "CA-25",
+                        "named-predicates-over-negated-compounds",
+                        ctx.relpath(path),
+                        node.lineno,
+                        "`not (...)` over an and/or",
+                        "extract a named predicate (`while not self._drained()`); never De Morgan "
+                        "it into `not a or not b`",
+                        symbol=path.stem,
+                    )
+                )
+    return findings
+
+
+# =====================================================================================
 # RP-1: ring registry meta-checks
 # =====================================================================================
 
@@ -1757,6 +1945,8 @@ MECHANICAL_CHECKS = {
     "CA-21": check_ca_21,
     "CA-22": check_ca_22,
     "CA-23": check_ca_23,  # returns None (n/a) when Config.placements is empty
+    "CA-24": check_ca_24,  # returns None (n/a) without git or outside a git work tree
+    "CA-25": check_ca_25,  # returns None (n/a) when Config.negated_compound_check is off
 }
 
 SEVERITY = {
@@ -1783,6 +1973,8 @@ SEVERITY = {
     "CA-21": "S1",
     "CA-22": "S1",
     "CA-23": "S3",
+    "CA-24": "S4",
+    "CA-25": "S4",
     "RP-1": "S1",
     "RP-3": "S1",
     "RP-4": "S1",
@@ -1831,9 +2023,7 @@ def _smell_scan(ctx: Ctx) -> list[Finding]:
     # getattr(x, "literal", default) anywhere (CA-12 shape, unscoped)
     for path in ctx.py_files():
         for node in ast.walk(ctx.tree(path)):
-            if not isinstance(node, ast.Call) or len(node.args) != 3:
-                continue
-            if not (isinstance(node.func, ast.Name) and node.func.id == "getattr"):
+            if not _is_getattr_with_default(node):
                 continue
             name_arg = node.args[1]
             if isinstance(name_arg, ast.Constant) and isinstance(name_arg.value, str):
@@ -2056,6 +2246,12 @@ def run_mechanical_checks(ctx: Ctx) -> dict[str, list[Finding] | None]:
     return {rule_id: fn(ctx) for rule_id, fn in MECHANICAL_CHECKS.items()}
 
 
+NA_REASONS = {
+    "CA-24": "git unavailable or the root is not inside a git work tree",
+    "CA-25": "switched off (Config.negated_compound_check is false)",
+}
+
+
 def format_report(findings: list[Finding], na_rules: list[str]) -> str:
     lines = []
     order = {"S1": 0, "S2": 1, "S3": 2, "S4": 3}
@@ -2067,7 +2263,7 @@ def format_report(findings: list[Finding], na_rules: list[str]) -> str:
         lines.append(f"      what: {f.what}")
         lines.append(f"      fix:  {f.fix}")
     for rule_id in na_rules:
-        lines.append(f"N/A   {rule_id}  not adopted by this project")
+        lines.append(f"N/A   {rule_id}  {NA_REASONS.get(rule_id, 'not adopted by this project')}")
     return "\n".join(lines)
 
 

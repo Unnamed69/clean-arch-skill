@@ -63,7 +63,7 @@ project owns its copy after `init`).
 | CA-04 ports-owned-inward | `check_ca_04` (mechanical subset only; port-as-parameter-type + DTO mapping stay review) | `pytest tests/architecture -k CA-04` |
 | CA-05 constructor-injection | `check_ca_05` ("constructs no collaborator" stays review) | `pytest tests/architecture -k CA-05` |
 | CA-06 no-free-functions | `check_ca_06` | `pytest tests/architecture -k CA-06` |
-| CA-07 providers-and-repositories | `check_ca_07` | `pytest tests/architecture -k CA-07` |
+| CA-07 providers-and-repositories | `check_ca_07` — also: a repository never imports a sibling repository. A file in `repositories_dir/<a>/` importing a module in `repositories_dir/<b>/` (b≠a; relative and type-only imports included) fails. Files directly in `repositories_dir` belong to no store (shared): never flagged in either direction (root → `<b>`, `<a>` → root, root → root). Needing another store's capability → a narrow Protocol owned by the consumer, satisfied structurally by the concrete repository, wired in bootstrap | `pytest tests/architecture -k CA-07` |
 | CA-08 config-as-values | `check_ca_08` | `pytest tests/architecture -k CA-08` |
 | CA-09 no-service-locator | `check_ca_09` | `pytest tests/architecture -k CA-09` |
 | CA-10 fail-loud-boot | `check_ca_10` | `pytest tests/architecture -k CA-10` |
@@ -81,6 +81,9 @@ project owns its copy after `init`).
 | CA-21 adapters-take-data-not-policy | `check_ca_21` — providers/repositories/mechanism dirs may import `use_cases` only through `ports`/`dto`/`errors`/`config` | `pytest tests/architecture -k CA-21` |
 | CA-22 infrastructure-holds-only-adapters | `check_ca_22` — every `.py` under `app/infrastructure/` is in `Config.providers_dir`/`repositories_dir`/`generated_dirs`/`mechanism_dirs`, is `Config.settings_module`, or is `infrastructure/__init__.py`; a `mechanism_dirs` file importing any first-party module outside `utils/` and its own dir (type-only included) or any third-party module outside `thirdparty_allow_everywhere` fails; a file under `providers_dir` or a generated dir importing a mechanism fails (only repositories compose one; bootstrap may wire it); a declared dir with no file, and an invalid entry (RP-8), fail too | `pytest tests/architecture -k CA-22` |
 | CA-23 placement-manifest | `check_ca_23`. It returns `None` (N/A) when `Config.placements` is empty. Otherwise every `.py` under `src_root` (minus generated dirs) must match a row, first match wins, globs repo-root relative (`glob_regex`: `*` never crosses `/`, `**/` = zero or more dirs). Public top-level `class`/`type` names must fullmatch the row's `class_names` (`None` = not policed, `NO_CLASSES` = `(?!)`). No class anywhere may end in `banned_type_suffixes` (a leading `_` is ignored). Every row must match a file. The template's own manifest is `PROJECT_PLACEMENTS`: the pytest wrapper uses `project_config()`, and the CLI uses it only when `--root` is this project. Use cases get two rows per feature, `app/use_cases/*/policies/*.py` → `POLICY_NAME` (template: `\w+(Renderer)`) before `app/use_cases/*/*.py` → `INTERACTOR_NAME` (template: `(Create)\w+`); both are closed allow-lists holding only the template's own words, extended deliberately, in review (`\w+Coordinator`, further verbs / role nouns). A policy sub-package (`policies/<builder>/*.py`) needs its own row. | `pytest tests/architecture -k CA-23` |
+
+| CA-24 sources-are-tracked (recommended) | `check_ca_24` — one `git check-ignore --stdin -v -z` run from the repo root over every hand-written `.py` under `src_root` (generated dirs skipped) plus the `Config.build_files` that exist (default `pyproject.toml`, `uv.lock`, `Dockerfile`). Exit 0 → one finding per ignored path (what "`<path>` is ignored by `<source>:<line>:<pattern>`"; a `!pattern` re-include is skipped); exit 1 → pass; any other exit → one `.gitignore` finding "git check-ignore failed (exit <n>): <stderr>". Only untracked files are caught (git never reports a tracked file as ignored). Returns `None` (N/A) when `git` is not on PATH or `git rev-parse --is-inside-work-tree` is not `true` | `pytest tests/architecture -k CA-24` |
+| CA-25 named-predicates-over-negated-compounds (recommended) | `check_ca_25` — `ast.UnaryOp(Not, operand=ast.BoolOp)` anywhere in hand-written source (generated dirs skipped) fails: `not (a and b)`, `not (a or b)`. The De Morgan form (`not a or not b`), simple mixes (`n < m and not s`) and `not (n < m)` pass. Fix: extract a named predicate (`while not self._drained()`). On by default; `Config.negated_compound_check = False` returns `None` (N/A) | `pytest tests/architecture -k CA-25` |
 
 Everything else in `rules.md` for each rule (the "why", the smell, the full fix) is prose; the
 table above is the mechanical half only.
@@ -104,7 +107,8 @@ python3 tests/architecture/arch_checks.py --root <repo> --config overrides.json 
 ```
 
 A foreign repo gets CA-23 `N/A` unless its `--config` JSON carries `"placements": [{"glob", "role",
-"class_names"}, …]`.
+"class_names"}, …]`. CA-24 is `N/A` when `git` is missing or the root is not inside a git
+work tree; CA-25 is `N/A` when the config sets `"negated_compound_check": false`.
 
 ## Init mutation check
 

@@ -780,3 +780,214 @@ def test_ca23_template_separates_interactors_from_policies(tmp_path: Path, rel: 
     target.write_text(source + "    def __init__(self) -> None:\n        self.x = 1\n")
     found = MECHANICAL_CHECKS["CA-23"](Ctx(root, project_config()))
     assert [(f.rule_id, f.path.split("repo/", 1)[-1], f.line) for f in found] == [("CA-23", rel, 1)]
+
+
+# ---- CA-07: a repository never imports a sibling repository ----
+
+_SIBLING_REPOSITORY = "class {name}:\n    def __init__(self, x: int) -> None:\n        self._x = x\n"
+
+
+def _repositories_tree(tmp_path: Path, pg_import: str) -> Path:
+    import shutil
+
+    root = tmp_path / "repo"
+    shutil.copytree(FIXTURES / "clean_ok", root)
+    repos = root / "app" / "infrastructure" / "repositories"
+    for pkg, module, name in [
+        ("postgres", "pg_rows", "PgRows"),
+        ("opensearch", "os_repository", "OsRepository"),
+    ]:
+        (repos / pkg).mkdir(exist_ok=True)
+        (repos / pkg / f"{module}.py").write_text(_SIBLING_REPOSITORY.format(name=name))
+    (repos / "postgres" / "pg_repository.py").write_text(
+        pg_import + _SIBLING_REPOSITORY.format(name="PgRepository")
+    )
+    return root
+
+
+@pytest.mark.parametrize(
+    "pg_import",
+    [
+        "from app.infrastructure.repositories.opensearch.os_repository import OsRepository\n",
+        "from ..opensearch.os_repository import OsRepository\n",
+        "import app.infrastructure.repositories.opensearch\n",
+        "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from ..opensearch.os_repository import OsRepository\n",
+    ],
+)
+def test_ca07_repository_importing_a_sibling_repository_fails(tmp_path: Path, pg_import: str) -> None:
+    found = run_all(_repositories_tree(tmp_path, pg_import))
+    assert [(f.rule_id, f.path.split("repo/", 1)[-1], f.line, f.what, f.fix) for f in found] == [
+        (
+            "CA-07",
+            "app/infrastructure/repositories/postgres/pg_repository.py",
+            pg_import.count("\n"),  # the import sits on the prelude's last line
+            "repository `postgres` imports sibling repository `opensearch`",
+            "needing another store's capability → a narrow Protocol owned by the consumer, "
+            "satisfied structurally by the concrete repository, wired in bootstrap",
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "pg_import",
+    [
+        "from app.infrastructure.repositories.postgres.pg_rows import PgRows\n",
+        "from .pg_rows import PgRows\n",
+        "from app.infrastructure.providers.ok_provider import OkProvider\n",
+    ],
+)
+def test_ca07_repository_importing_its_own_subpackage_or_a_provider_passes(
+    tmp_path: Path, pg_import: str
+) -> None:
+    assert run_all(_repositories_tree(tmp_path, pg_import)) == []
+
+
+def test_ca07_root_repository_module_importing_a_subpackage_passes(tmp_path: Path) -> None:
+    root = _repositories_tree(tmp_path, "")
+    root_module = root / "app" / "infrastructure" / "repositories" / "ok_repository.py"
+    root_module.write_text(
+        "from app.infrastructure.repositories.postgres.pg_repository import PgRepository\n"
+        + root_module.read_text()
+    )
+    assert run_all(root) == []
+
+
+@pytest.mark.parametrize(
+    "pg_import",
+    [
+        "from app.infrastructure.repositories.ok_repository import OkRepository\n",
+        "from ..ok_repository import OkRepository\n",
+        "import app.infrastructure.repositories\n",
+    ],
+)
+def test_ca07_subpackage_importing_a_root_repository_module_passes(tmp_path: Path, pg_import: str) -> None:
+    assert run_all(_repositories_tree(tmp_path, pg_import)) == []
+
+
+# ---- CA-24 sources-are-tracked: needs git; N/A outside a work tree ----
+
+import shutil as _shutil  # noqa: E402
+
+needs_git = pytest.mark.skipif(_shutil.which("git") is None, reason="git is not on PATH")
+
+
+def _git_repo(tmp_path: Path, gitignore: str) -> Path:
+    root = tmp_path / "repo"
+    _shutil.copytree(FIXTURES / "clean_ok", root)
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    (root / ".gitignore").write_text(gitignore)
+    return root
+
+
+@needs_git
+def test_ca24_gitignored_source_package_fails_naming_path_and_rule(tmp_path: Path) -> None:
+    root = _git_repo(tmp_path, "build\n")
+    provider = root / "app" / "infrastructure" / "providers" / "build" / "x_provider.py"
+    provider.parent.mkdir()
+    provider.write_text("class XProvider:\n    def __init__(self) -> None:\n        self.x = 1\n")
+    found = run_all(root)
+    assert [(f.rule_id, f.path, f.what, f.fix) for f in found] == [
+        (
+            "CA-24",
+            "app/infrastructure/providers/build/x_provider.py",
+            "`app/infrastructure/providers/build/x_provider.py` is ignored by `.gitignore:1:build`",
+            "rename the package after what it holds (`build_info`, not `build`) or narrow the "
+            ".gitignore pattern",
+        )
+    ]
+
+
+@needs_git
+def test_ca24_gitignored_build_file_fails(tmp_path: Path) -> None:
+    root = _git_repo(tmp_path, "# lockfiles\nuv.lock\n")
+    (root / "uv.lock").write_text("version = 1\n")
+    (root / "pyproject.toml").write_text("[project]\nname = 'x'\n")
+    found = run_all(root)
+    assert [(f.rule_id, f.path) for f in found] == [("CA-24", "uv.lock")]
+    assert ".gitignore:2:uv.lock" in found[0].what
+
+
+@needs_git
+def test_ca24_reinclude_pattern_is_not_a_hit(tmp_path: Path) -> None:
+    root = _git_repo(tmp_path, "*.py\n!app/**/*.py\n")
+    assert MECHANICAL_CHECKS["CA-24"](Ctx(root, Config())) == []
+
+
+@needs_git
+def test_ca24_clean_git_repo_passes(tmp_path: Path) -> None:
+    root = _git_repo(tmp_path, "__pycache__/\n*.pyc\n")
+    (root / "pyproject.toml").write_text("[project]\nname = 'x'\n")
+    assert MECHANICAL_CHECKS["CA-24"](Ctx(root, Config())) == []
+    assert run_all(root) == []
+
+
+def test_ca24_outside_a_git_work_tree_is_na(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    _shutil.copytree(FIXTURES / "clean_ok", root)
+    git = _shutil.which("git")
+    if git is not None:
+        probe = subprocess.run(
+            [git, "rev-parse", "--is-inside-work-tree"], cwd=root, capture_output=True, text=True, check=False
+        )
+        if probe.returncode == 0:
+            pytest.skip("pytest's tmp dir sits inside a git work tree")
+    assert MECHANICAL_CHECKS["CA-24"](Ctx(root, Config())) is None
+    result = _run_cli("--root", str(root))
+    assert result.returncode == 0
+    assert "N/A   CA-24  git unavailable or the root is not inside a git work tree" in result.stdout
+
+
+# ---- CA-25 named-predicates-over-negated-compounds ----
+
+_CONDITION = """class Condition:
+    def __init__(self, a: bool, b: bool) -> None:
+        self._a = a
+        self._b = b
+
+    def holds(self) -> bool:
+        a, b, s, x, n, m = self._a, self._b, self._a, self._b, 1, 2
+        return {expr}
+"""
+
+
+def _condition_tree(tmp_path: Path, expr: str) -> Path:
+    root = tmp_path / "repo"
+    _shutil.copytree(FIXTURES / "clean_ok", root)
+    (root / "app" / "use_cases" / "condition.py").write_text(_CONDITION.format(expr=expr))
+    return root
+
+
+@pytest.mark.parametrize("expr", ["not (a and b)", "not (a or b)", "n < m and not (a or b)"])
+def test_ca25_not_over_and_or_fails(tmp_path: Path, expr: str) -> None:
+    found = run_all(_condition_tree(tmp_path, expr))
+    assert [(f.rule_id, f.path.split("repo/", 1)[-1], f.line, f.what, f.fix) for f in found] == [
+        (
+            "CA-25",
+            "app/use_cases/condition.py",
+            8,
+            "`not (...)` over an and/or",
+            "extract a named predicate (`while not self._drained()`); never De Morgan it into "
+            "`not a or not b`",
+        )
+    ]
+
+
+@pytest.mark.parametrize("expr", ["not a or not b", "n < m and not s", "not x", "not (n < m)"])
+def test_ca25_de_morgan_form_and_simple_mixes_pass(tmp_path: Path, expr: str) -> None:
+    assert run_all(_condition_tree(tmp_path, expr)) == []
+
+
+def test_ca25_switched_off_is_na(tmp_path: Path) -> None:
+    root = _condition_tree(tmp_path, "not (a and b)")
+    config = Config(negated_compound_check=False)
+    assert MECHANICAL_CHECKS["CA-25"](Ctx(root, config)) is None
+    assert run_all(root, config) == []
+
+
+def test_ca25_skips_generated_dirs(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    _shutil.copytree(FIXTURES / "clean_ok", root)
+    gen = root / "app" / "infrastructure" / "sqlc"
+    gen.mkdir()
+    (gen / "queries.py").write_text("def q(a: bool, b: bool) -> bool:\n    return not (a and b)\n")
+    assert run_all(root, Config(generated_dirs=["infrastructure/sqlc"])) == []
