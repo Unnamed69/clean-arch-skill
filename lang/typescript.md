@@ -38,9 +38,9 @@ proves the same for a `policies/` module three levels deep (§CA-21).
 | Composition root | `class ContainerBuilder { wire(): Container }` (a plain, non-`async` method, no I/O) + `class Container { start(): Promise<void>; close(): Promise<void>; }` (async, owns the lifecycle) |
 | Entry point | `src/main.ts`, one `export function main(): void`, called with a bare `main();` at module scope (no `if (require.main === module)` — that guard is CommonJS; ESM has no equivalent worth adding for a template) |
 
-## Registration points (RP-1…RP-7) — where they live in this repo
+## Registration points (RP-1…RP-8) — where they live in this repo
 
-RP-1…RP-6 live in ONE place: the object returned by `defaultConfig()` at the top of
+RP-1…RP-6 and RP-8 live in ONE place: the object returned by `defaultConfig()` at the top of
 `tests/architecture/arch-checks.ts`.
 
 | Id | Config field(s) |
@@ -52,6 +52,7 @@ RP-1…RP-6 live in ONE place: the object returned by `defaultConfig()` at the t
 | RP-5 | `wiringModule` |
 | RP-6 | `generatedDirs` |
 | RP-7 | `PROJECT_PLACEMENTS` via `projectConfig()` (CA-23; kit default `placements: []` = not adopted) |
+| RP-8 | `mechanismDirs` (CA-22 mechanism dir; edit the list. Forgotten → CA-22 loose module; stale → "matches no source file"; invalid entry → CA-22 config finding at line 0) |
 
 CA-23's `bannedTypeSuffixes` lives in the same block; `placements` defaults to `[]` there and the
 project's rows live next to it in `PROJECT_PLACEMENTS` (see §CA-23 in TypeScript form).
@@ -141,7 +142,8 @@ inside a check. Re-check this pin when TS 7 stabilizes and exposes an equivalent
 Every check works off `ImportEdge`s collected per file: `import ... from '...'`, `export ... from
 '...'` (re-exports), `import x = require('...')`, and `require('...')`/dynamic `import('...')`
 calls. `import type { X } from '...'` (and `export type { X } from ...`) is excluded from every
-layer check — the whole-import `isTypeOnly` flag only; a MIXED import (`import { type A, b } from
+layer check — the whole-import flag only (`importClause.phaseModifier === SyntaxKind.TypeKeyword`;
+the older `ImportClause.isTypeOnly` is deprecated), and `import type x = require('...')` likewise; a MIXED import (`import { type A, b } from
 '...'`) is treated as a runtime edge, matching how the Python kit only excludes a whole
 `TYPE_CHECKING` block, not a per-name flag.
 
@@ -268,16 +270,30 @@ that wants one registers it as an RP-3 exception. Anything else — a `*-driver.
 `retrieval-log-writer.ts`, a helper shared by two providers — fails: it sits outside every import
 contract keyed off those sub-dirs (CA-07, CA-21), and is the natural hiding place for an edge
 like "provider imports repository". Fix by what the module does: lifecycle/SDK → `providers/`;
-implements a port over a provider → `repositories/`; triggers a use case → `interfaces/<trigger>/`.
-A provider that needs something a repository offers declares its own narrow interface, which the
-repository satisfies structurally, instead of importing the repository.
+implements a port over a provider → `repositories/`; tech-agnostic machinery shared by
+repositories → a declared mechanism dir (`mechanismDirs`); triggers a use case →
+`interfaces/<trigger>/`. An adapter needing another store's capability → a narrow interface owned
+by the consumer, satisfied structurally by the concrete repository, wired in bootstrap — never an
+import of it.
 
-`mechanismDirs` (relative to `srcRoot`, default `[]`) declares tech-agnostic machinery adapters
-share (e.g. `infrastructure/write-behind`). The widening carries its own tripwire, same rule id: a
-file there with an import edge that resolves to a project file (`resolvedRing !== null`, type-only
-included) outside the `utils` ring and its own dir fails, naming the specifier; a declared dir with
-no file fails at line 0. Fix: the store/entity/port knowledge goes into an adapter under
-`repositories/` or `providers/` that composes the mechanism.
+`mechanismDirs` (relative to `srcRoot`, default `[]`, RP-8) declares tech-agnostic machinery
+repositories share (e.g. `infrastructure/write-behind`). The widening carries its own tripwires,
+same rule id (type-only edges included in all of them):
+
+- each entry must sit strictly under the `infrastructure` ring path, be disjoint from (not equal
+  to, containing or contained by) `providersDir`, `repositoriesDir`, every `generatedDirs` entry
+  and `settingsFile`, and appear once — else a line-0 config finding "mechanism dir `<dir>` must be
+  a sub-dir of infrastructure/ disjoint from providers/, repositories/ and generated dirs", and the
+  entry widens nothing (so `["infrastructure"]` cannot switch the loose-module check off);
+- a declared dir with no file fails at line 0 ("matches no source file");
+- a mechanism file importing a project file outside the `utils` ring and its own dir fails, naming
+  the specifier. Fix: the store/entity/port knowledge goes into a repository that composes it;
+- a mechanism file importing a third-party package fails ("imports third-party `<pkg>`; a
+  mechanism is stdlib-only") unless the package is on `thirdpartyAllowEverywhere`; `node:`
+  builtins are fine;
+- only repositories compose a mechanism: a file under `providersDir` or a generated dir importing a
+  mechanism module fails ("provider imports mechanism `<dir>`; only repositories compose a
+  mechanism"). Bootstrap may import it to wire it.
 
 ## CA-23 in TypeScript form
 

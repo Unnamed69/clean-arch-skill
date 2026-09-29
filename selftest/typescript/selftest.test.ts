@@ -181,6 +181,96 @@ describe("CA-22 mechanism dirs", () => {
       ["CA-22", "mechanism dir `infrastructure/write-behind` matches no source file"],
     ]);
   });
+
+  it("a declared mechanism importing a third-party package fails", () => {
+    const found = runAll(mechanismRepo(`import { Pool } from "pg";\n`), mechanismConfig());
+    expect(found.map((f) => [f.ruleId, f.line, f.what])).toEqual([
+      ["CA-22", 1, "mechanism dir `infrastructure/write-behind` imports third-party `pg`; a mechanism is stdlib-only"],
+    ]);
+  });
+
+  for (const spec of ["zod", "node:events"]) {
+    it(`a declared mechanism importing ${spec} (everywhere-allowed / builtin) passes`, () => {
+      expect(runAll(mechanismRepo(`import * as dep from "${spec}";\n`), mechanismConfig())).toEqual([]);
+    });
+  }
+
+  const INVALID_ENTRY = (dir: string): string =>
+    `mechanism dir \`${dir}\` must be a sub-dir of infrastructure/ disjoint from providers/, repositories/ and generated dirs`;
+  const LOOSE = "loose module in infrastructure/ outside infrastructure/providers/ and infrastructure/repositories/";
+  const invalidEntries: Array<[string, string[], Array<[number, string]>]> = [
+    // `["infrastructure"]` must not switch the loose-module check off.
+    ["the infrastructure ring itself", ["infrastructure"], [[0, INVALID_ENTRY("infrastructure")], [0, LOOSE]]],
+    ["a dir outside infrastructure/", ["utils"], [[0, INVALID_ENTRY("utils")], [0, LOOSE]]],
+    [
+      "a dir inside providers/",
+      ["infrastructure/providers/x"],
+      [[0, INVALID_ENTRY("infrastructure/providers/x")], [0, LOOSE]],
+    ],
+    [
+      "a duplicate entry",
+      ["infrastructure/write-behind", "infrastructure/write-behind"],
+      [[0, INVALID_ENTRY("infrastructure/write-behind")]],
+    ],
+  ];
+  for (const [label, dirs, expected] of invalidEntries) {
+    it(`a mechanismDirs entry that is ${label} is a config finding`, () => {
+      const found = runAll(mechanismRepo(), { ...defaultConfig(), mechanismDirs: dirs });
+      expect(found.map((f) => [f.ruleId, f.line, f.what])).toEqual(expected.map(([line, what]) => ["CA-22", line, what]));
+    });
+  }
+
+  const IMPORTS_MECHANISM = `import { WriteBehindBuffer } from "../write-behind/write-behind-buffer";\n\nexport const buffer = WriteBehindBuffer;\n`;
+
+  it("a provider importing a mechanism fails; only repositories compose one", () => {
+    const root = mechanismRepo();
+    fs.writeFileSync(path.join(root, "src", "infrastructure", "providers", "pool.ts"), IMPORTS_MECHANISM);
+    const found = runAll(root, mechanismConfig());
+    expect(found.map((f) => [f.ruleId, f.path, f.line, f.what])).toEqual([
+      [
+        "CA-22",
+        "src/infrastructure/providers/pool.ts",
+        1,
+        "provider imports mechanism `infrastructure/write-behind`; only repositories compose a mechanism",
+      ],
+    ]);
+  });
+
+  it("a repository importing a mechanism passes", () => {
+    const root = mechanismRepo();
+    fs.writeFileSync(path.join(root, "src", "infrastructure", "repositories", "buffered.ts"), IMPORTS_MECHANISM);
+    expect(runAll(root, mechanismConfig())).toEqual([]);
+  });
+});
+
+// ---- import-edge collection ----
+
+function cleanRepoWith(relFile: string, text: string): string {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "import-edges-"));
+  fs.cpSync(path.join(FIXTURES, "clean_ok"), root, { recursive: true });
+  fs.writeFileSync(path.join(root, "src", relFile), text);
+  return root;
+}
+
+describe("import-edge collection", () => {
+  it("`import type {X}` from a forbidden ring is not a CA-01 edge", () => {
+    const root = cleanRepoWith("domain/typed.ts", `import type { OkAdapter } from "../infrastructure/providers/ok";\n\nexport type A = OkAdapter;\n`);
+    expect(runAll(root)).toEqual([]);
+  });
+
+  it("`import x = require(...)` of an outer ring is a CA-01 edge", () => {
+    const root = cleanRepoWith("use-cases/required.ts", `import ok = require("../infrastructure/providers/ok");\n\nexport type A = ok.OkAdapter;\n`);
+    // CA-04 (use-cases → infrastructure) co-fires on the same edge by design.
+    expect(runAll(root).map((f) => [f.ruleId, f.path, f.line])).toEqual([
+      ["CA-01", "src/use-cases/required.ts", 1],
+      ["CA-04", "src/use-cases/required.ts", 1],
+    ]);
+  });
+
+  it("`import type x = require(...)` is type-only", () => {
+    const root = cleanRepoWith("use-cases/required.ts", `import type ok = require("../infrastructure/providers/ok");\n\nexport type A = ok.OkAdapter;\n`);
+    expect(runAll(root)).toEqual([]);
+  });
 });
 
 it("the clean fixture yields nothing", () => {

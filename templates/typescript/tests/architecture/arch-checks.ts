@@ -153,9 +153,12 @@ export interface Config {
   generatedDirs: string[];
 
   // CA-22: infrastructure MECHANISM dirs (relative to srcRoot, e.g. "infrastructure/write-behind"):
-  // tech-agnostic code shared by adapters. A file here satisfies CA-22's placement but may import
-  // no first-party module outside utils/ (a mechanism knows no store, entity or port). A declared
-  // dir that matches no file fails loudly. Empty by default.
+  // tech-agnostic code shared by repositories. Each entry is a sub-dir of the infrastructure ring,
+  // disjoint from providersDir, repositoriesDir, generatedDirs and settingsFile (else a config
+  // finding). A file here satisfies CA-22's placement but may import no first-party module outside
+  // utils/ (a mechanism knows no store, entity or port) and no third-party package off
+  // thirdpartyAllowEverywhere; only repositories and bootstrap may import it. A declared dir that
+  // matches no file fails loudly. Empty by default.
   mechanismDirs: string[];
 
   // The one free function/arrow CA-06 allow-lists besides utils/ and generated dirs.
@@ -571,7 +574,14 @@ export function createCtx(tsMod: TSModule, repoRoot: string, config: Config): Ct
 
     const visit = (node: TSNode): void => {
       if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
-        push(node.moduleSpecifier.text, lineOf(node, sf), node.importClause?.isTypeOnly === true);
+        push(node.moduleSpecifier.text, lineOf(node, sf), node.importClause?.phaseModifier === ts.SyntaxKind.TypeKeyword);
+      } else if (
+        ts.isImportEqualsDeclaration(node) &&
+        ts.isExternalModuleReference(node.moduleReference) &&
+        ts.isStringLiteral(node.moduleReference.expression)
+      ) {
+        // `import x = require("…")`: an edge like any import; `import type x = require(…)` is type-only.
+        push(node.moduleReference.expression.text, lineOf(node, sf), node.isTypeOnly);
       } else if (
         ts.isExportDeclaration(node) &&
         node.moduleSpecifier &&
@@ -1658,24 +1668,96 @@ export function checkCA21(ctx: Ctx): Finding[] {
 // `repositoriesDir`, a `generatedDirs` or `mechanismDirs` entry, or IS `settingsFile`. A loose module anywhere else in
 // `infrastructure/` sits outside every import contract (CA-07, CA-21 key off those sub-dirs) — in
 // chat-v2 three hid there, one explicitly to dodge "providers may not import repositories" (fix:
-// the provider depends on its own narrow interface, which the repository satisfies structurally).
+// an adapter needing another store's capability → a narrow interface owned by the consumer,
+// satisfied structurally by the concrete repository, wired in bootstrap — never an import of it).
 // Triggers that call a use case belong in `interfaces/<trigger>/` (CA-17), not here.
-// The `mechanismDirs` widening carries its own tripwire (`mechanismFindings`).
+// The `mechanismDirs` widening carries its own tripwires (`mechanismFindings`): each entry must be a
+// sub-dir of infrastructure/ disjoint from the other sub-dir contracts; a mechanism imports no
+// first-party module outside utils/ and no third-party package off the everywhere list; only
+// repositories (and bootstrap) import a mechanism — never a provider or generated code.
 // =====================================================================================
 
-/** A declared mechanism dir that matches no file fails (a moved dir must not pass empty); a file in
- * one may import no first-party module outside utils/ or its own dir. */
-function mechanismFindings(ctx: Ctx): Finding[] {
+const MECHANISM_SLUG = "infrastructure-holds-only-adapters";
+
+function normDir(d: string): string {
+  return d.replace(/^\.\//, "").replace(/\/+$/, "");
+}
+
+/** `a` equals, contains or is contained by `b` (POSIX dir paths relative to srcRoot). */
+function overlaps(a: string, b: string): boolean {
+  return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+}
+
+/** Validates `mechanismDirs` entries: strictly under the infrastructure ring path, disjoint from
+ * providersDir, repositoriesDir, every generated dir and the settings module, no duplicates. Returns
+ * the valid entries (only these widen CA-22) and one line-0 config finding per invalid entry. */
+function validMechanismDirs(ctx: Ctx): { valid: string[]; findings: Finding[] } {
+  const cfg = ctx.config;
+  const infra = normDir(cfg.archRings["infrastructure"]?.path ?? "infrastructure");
+  const settingsRel = toPosix(path.relative(ctx.srcRoot, path.resolve(ctx.repoRoot, cfg.settingsFile)));
+  const reserved = [cfg.providersDir, cfg.repositoriesDir, ...cfg.generatedDirs].map(normDir);
+  const valid: string[] = [];
   const findings: Finding[] = [];
-  for (const declared of ctx.config.mechanismDirs) {
-    const mech = declared.replace(/\/$/, "");
+  const seen = new Set<string>();
+  for (const declared of cfg.mechanismDirs) {
+    const mech = normDir(declared);
+    const ok =
+      !seen.has(mech) &&
+      mech.startsWith(`${infra}/`) &&
+      !reserved.some((r) => overlaps(mech, r)) &&
+      !overlaps(mech, settingsRel);
+    seen.add(mech);
+    if (ok) {
+      valid.push(mech);
+      continue;
+    }
+    findings.push(
+      makeFinding(
+        "CA-22",
+        MECHANISM_SLUG,
+        `${cfg.srcRoot}/${mech}`,
+        0,
+        `mechanism dir \`${mech}\` must be a sub-dir of infrastructure/ disjoint from providers/, repositories/ and generated dirs`,
+        "declare each mechanism once, as its own dir under infrastructure/ (e.g. infrastructure/write-behind) " +
+          "that neither overlaps providers/, repositories/, a generated dir nor holds the settings module",
+        mech,
+      ),
+    );
+  }
+  return { valid, findings };
+}
+
+/** Hand-written files plus generated-dir files: the walk behind `ctx.files()` skips generated dirs,
+ * but generated code may not import a mechanism either. */
+function filesWithGenerated(ctx: Ctx): string[] {
+  const out = [...ctx.files()];
+  const walk = (dir: string): void => {
+    if (!fs.existsSync(dir)) return;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === "node_modules" || entry.name.startsWith(".")) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile() && /\.tsx?$/.test(entry.name) && !entry.name.endsWith(".d.ts")) out.push(full);
+    }
+  };
+  for (const g of ctx.config.generatedDirs) walk(path.join(ctx.srcRoot, normDir(g)));
+  return out;
+}
+
+/** Per valid mechanism dir: it must match a file (a moved dir must not pass empty); its files import
+ * no first-party module outside utils/ or its own dir, and no third-party package off
+ * `thirdpartyAllowEverywhere` (`node:` builtins are fine); no provider or generated file imports it. */
+function mechanismFindings(ctx: Ctx, mechanismDirs: string[]): Finding[] {
+  const findings: Finding[] = [];
+  const everywhere = new Set(ctx.config.thirdpartyAllowEverywhere.map((e) => e.module));
+  for (const mech of mechanismDirs) {
     const mechAbs = path.join(ctx.srcRoot, mech);
     const files = ctx.files().filter((f) => toPosix(path.relative(ctx.srcRoot, f)).startsWith(`${mech}/`));
     if (files.length === 0) {
       findings.push(
         makeFinding(
           "CA-22",
-          "infrastructure-holds-only-adapters",
+          MECHANISM_SLUG,
           `${ctx.config.srcRoot}/${mech}`,
           0,
           `mechanism dir \`${mech}\` matches no source file`,
@@ -1686,33 +1768,74 @@ function mechanismFindings(ctx: Ctx): Finding[] {
     }
     for (const file of files) {
       for (const edge of ctx.importEdges(file)) {
-        if (edge.resolvedRing === null || edge.resolvedRing === "utils") continue;
+        if (edge.resolvedRing === null) {
+          if (edge.specifier.startsWith(".") || isBuiltin(edge.specifier)) continue;
+          const top = topLevelPackage(edge.specifier);
+          if (everywhere.has(top)) continue;
+          findings.push(
+            makeFinding(
+              "CA-22",
+              MECHANISM_SLUG,
+              ctx.relPath(file),
+              edge.line,
+              `mechanism dir \`${mech}\` imports third-party \`${top}\`; a mechanism is stdlib-only`,
+              "move the tech-specific code into a repository under repositories/ that composes the mechanism, " +
+                "or add the package to thirdpartyAllowEverywhere if it meets the everywhere criteria (RP-2)",
+              stem(file),
+            ),
+          );
+          continue;
+        }
+        if (edge.resolvedRing === "utils") continue;
         if (edge.resolvedPath && edge.resolvedPath.startsWith(mechAbs + path.sep)) continue;
         findings.push(
           makeFinding(
             "CA-22",
-            "infrastructure-holds-only-adapters",
+            MECHANISM_SLUG,
             ctx.relPath(file),
             edge.line,
             `mechanism dir \`${mech}\` imports \`${edge.specifier}\`; a mechanism knows no store, entity or port`,
-            "move the store/entity/port knowledge into an adapter under repositories/ or providers/ that composes the mechanism",
+            "move the store/entity/port knowledge into a repository under repositories/ that composes the mechanism",
             stem(file),
           ),
         );
       }
     }
   }
+  const composerForbidden = [ctx.config.providersDir, ...ctx.config.generatedDirs].map((d) => `${normDir(d)}/`);
+  for (const file of filesWithGenerated(ctx)) {
+    const rel = toPosix(path.relative(ctx.srcRoot, file));
+    if (!composerForbidden.some((p) => rel.startsWith(p))) continue;
+    for (const edge of ctx.importEdges(file)) {
+      if (!edge.resolvedPath) continue;
+      const target = toPosix(path.relative(ctx.srcRoot, edge.resolvedPath));
+      const mech = mechanismDirs.find((m) => target.startsWith(`${m}/`));
+      if (mech === undefined || rel.startsWith(`${mech}/`)) continue;
+      findings.push(
+        makeFinding(
+          "CA-22",
+          MECHANISM_SLUG,
+          ctx.relPath(file),
+          edge.line,
+          `provider imports mechanism \`${mech}\`; only repositories compose a mechanism`,
+          "compose the mechanism in a repository under repositories/ (wired in bootstrap); a provider owns only lifecycle/SDK",
+          stem(file),
+        ),
+      );
+    }
+  }
   return findings;
 }
 
 export function checkCA22(ctx: Ctx): Finding[] {
-  const findings: Finding[] = mechanismFindings(ctx);
+  const { valid, findings: configFindings } = validMechanismDirs(ctx);
+  const findings: Finding[] = [...configFindings, ...mechanismFindings(ctx, valid)];
   const allowedPrefixes = [
     ctx.config.providersDir,
     ctx.config.repositoriesDir,
     ...ctx.config.generatedDirs,
-    ...ctx.config.mechanismDirs,
-  ].map((d) => `${d.replace(/\/$/, "")}/`);
+    ...valid,
+  ].map((d) => `${normDir(d)}/`);
   const settingsFile = path.resolve(ctx.repoRoot, ctx.config.settingsFile);
   for (const file of ctx.files()) {
     if (ctx.ringOfPath(file) !== "infrastructure") continue;
@@ -1722,11 +1845,14 @@ export function checkCA22(ctx: Ctx): Finding[] {
     findings.push(
       makeFinding(
         "CA-22",
-        "infrastructure-holds-only-adapters",
+        MECHANISM_SLUG,
         ctx.relPath(file),
         0,
         `loose module in infrastructure/ outside ${ctx.config.providersDir}/ and ${ctx.config.repositoriesDir}/`,
-        "move it: lifecycle/SDK → providers/, implements a port over a provider → repositories/, triggers a use case → interfaces/<trigger>/",
+        "move it: lifecycle/SDK → providers/, implements a port over a provider → repositories/, " +
+          "tech-agnostic machinery shared by repositories → a declared mechanism dir (`mechanismDirs`), " +
+          "triggers a use case → interfaces/<trigger>/; an adapter needing another store's capability → a narrow " +
+          "interface owned by the consumer, satisfied structurally by the concrete repository, wired in bootstrap — never an import of it",
         stem(file),
       ),
     );
