@@ -32,7 +32,7 @@ func CheckCA05(c *Ctx) []Finding {
 				if !ok {
 					return true
 				}
-				ident, ok := call.Fun.(*ast.Ident)
+				ident, ok := unwrapGenericCallee(call.Fun).(*ast.Ident)
 				if !ok || !constructorNameRe.MatchString(ident.Name) || ident.Name == fn.Name.Name {
 					return true
 				}
@@ -48,6 +48,18 @@ func CheckCA05(c *Ctx) []Finding {
 		}
 	}
 	return findings
+}
+
+// unwrapGenericCallee strips explicit type arguments (`NewBuffer[T]`, `NewPair[K, V]`) so a
+// generic constructor call is judged by its base name like a non-generic one.
+func unwrapGenericCallee(e ast.Expr) ast.Expr {
+	switch fn := e.(type) {
+	case *ast.IndexExpr:
+		return fn.X
+	case *ast.IndexListExpr:
+		return fn.X
+	}
+	return e
 }
 
 var sentinelErrorCallRe = regexp.MustCompile(`^(errors\.New|fmt\.Errorf)$`)

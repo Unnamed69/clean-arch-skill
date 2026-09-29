@@ -16,7 +16,7 @@ Go package names cannot contain `_` or `-`, so ring directory names are single l
 | domain | `internal/domain/entities/`, `internal/domain/identity/` | what stays true without this service (CA-20); no `rules/` grab-bag |
 | usecases | `internal/usecases/<feature>/`, `internal/usecases/<feature>/policies/`, `internal/usecases/ports/`, `internal/usecases/dto/` | a feature package holds only its interactors (verb-first `<Verb><Object>`, or `*Coordinator` for a stateful interactor with several entry methods); the pure policies (no IO) they compose live in its `policies` sub-package, named for their role noun (`*Renderer`, `*Fuser`, `*Rules`…) — CA-23 enforces the split; cross-cutting interactors at the root; ports own the records crossing them |
 | interfaces | `internal/interfaces/http/handlers/` (or `cli/`, `grpc/`…), `internal/interfaces/scheduling/` (triggers: `<Thing>Timer`/`<Thing>Consumer`) | sibling of infrastructure; every driving adapter, triggers included (CA-17) |
-| infrastructure | `internal/infrastructure/providers/`, `internal/infrastructure/repositories/`, generated dirs, the settings file | sibling of interfaces; nothing else lives here (CA-22) |
+| infrastructure | `internal/infrastructure/providers/`, `internal/infrastructure/repositories/`, generated dirs, declared mechanism dirs, the settings file | sibling of interfaces; nothing else lives here (CA-22) |
 | bootstrap | `internal/bootstrap/` | `wire.go` (`ContainerBuilder.Wire()`) + `Container` (`Start`/`Close`) + `Server` |
 | main | `cmd/<app>/main.go` | entry point; the one free-function exemption besides `utils/` and constructors |
 
@@ -46,9 +46,9 @@ and every fixture in `selftest/go/` use `func (b *ContainerBuilder) Wire() *Cont
 this reason; a from-scratch mutation-check fixture that used a package-level `Wire()` produced a
 spurious CA-06 finding on its own boilerplate during Part B's gate run, before this was caught.
 
-## Registration points (RP-1…RP-7) — where they live in this repo
+## Registration points (RP-1…RP-8) — where they live in this repo
 
-RP-1…RP-6 live in ONE place: `DefaultConfig()` in `tools/archcheck/checks/config.go`.
+RP-1…RP-6 and RP-8 live in ONE place: `DefaultConfig()` in `tools/archcheck/checks/config.go`.
 
 | Id | Config field(s) |
 |---|---|
@@ -59,6 +59,7 @@ RP-1…RP-6 live in ONE place: `DefaultConfig()` in `tools/archcheck/checks/conf
 | RP-5 | `Config.WiringModule` |
 | RP-6 | `Config.GeneratedDirs` |
 | RP-7 | `Placements` in `archcheck.json` at the repo root, loaded by `ProjectConfig()` (CA-23; kit default empty = not adopted) |
+| RP-8 | mechanism dir: `Config.MechanismDirs` (JSON `mechanism_dirs`, relative to `SrcRoot`, default empty). Forgotten → the files there are CA-22 loose files; stale → CA-22 "matches no source file"; invalid (not strictly under `infrastructure/`, overlapping providers/, repositories/, a generated dir or the settings module, or a duplicate) → CA-22 config finding at line 0 |
 
 Exception: CA-23's `Placements` table lives in `archcheck.json` at the repo root (auto-loaded by
 `checks.ProjectConfig`; see CA-23 Go form), not in `DefaultConfig()`.
@@ -97,7 +98,7 @@ prefix-with-slash-boundary is the one matching rule needed).
 | CA-02 framework-free-core | `CheckCA02` (scope: `domain`+`usecases` only — `utils` is already covered more strictly by CA-03; see Divergences) | `go test ./... -run 'TestArchitecture/CA-02'` |
 | CA-03 utils-at-the-bottom | `CheckCA03` | `go test ./... -run 'TestArchitecture/CA-03'` |
 | CA-04 ports-owned-inward | `CheckCA04` (mechanical subset only — `usecases` importing `infrastructure` directly; a strict subset of CA-01, so it always co-fires with it, same as the Python kit's own note) | `go test ./... -run 'TestArchitecture/CA-04'` |
-| CA-05 constructor-injection | `CheckCA05` (heuristic: a `NewX` func calling another local `NewX`-shaped func; "constructs no collaborator" stays review, same as every kit) | `go test ./... -run 'TestArchitecture/CA-05'` |
+| CA-05 constructor-injection | `CheckCA05` (heuristic: a `NewX` func calling another local `NewX`-shaped func, explicit type args unwrapped so `NewBuf[T]()` counts; "constructs no collaborator" stays review, same as every kit) | `go test ./... -run 'TestArchitecture/CA-05'` |
 | CA-06 no-free-functions | `CheckCA06` (Go form below) | `go test ./... -run 'TestArchitecture/CA-06'` |
 | CA-07 providers-and-repositories | `CheckCA07` | `go test ./... -run 'TestArchitecture/CA-07'` |
 | CA-08 config-as-values | `CheckCA08` | `go test ./... -run 'TestArchitecture/CA-08'` |
@@ -318,16 +319,32 @@ a `Config.GeneratedDirs` or `Config.MechanismDirs` entry, or be the settings mod
 (the same file CA-08 exempts), or any file directly in `Config.SettingsPackage` when that package
 is its own sub-directory rather than the infrastructure root. Anything else fails, one finding per
 file (line 1). Fix: move it — lifecycle/SDK → `providers/`, implements a port over a provider →
-`repositories/`, triggers a use case → `interfaces/<trigger>/`. D: chat-v2 had three loose files
-there, one explicitly to dodge "providers may not import repositories"; the fix was a provider
-depending on its own narrow interface that the repository satisfies structurally.
+`repositories/`, triggers a use case → `interfaces/<trigger>/`, tech-agnostic machinery shared by
+repositories → a declared mechanism dir (`MechanismDirs`). An adapter needing another store's
+capability → a narrow interface owned by the consumer, satisfied structurally by the concrete
+repository, wired in bootstrap — never an import of it. D: chat-v2 had three loose files there,
+one explicitly to dodge "providers may not import repositories".
 
-`Config.MechanismDirs` (JSON `mechanism_dirs`, relative to `SrcRoot`, default empty) declares
-tech-agnostic machinery adapters share (e.g. `infrastructure/writebehind`). The widening carries
-its own tripwire, same rule id: a file there importing any project package (`Ctx.IsProjectImport`)
-outside the `utils` ring and its own dir fails, one finding per import, naming the import; a
-declared dir with no file (`Ctx.FilesUnderRel`) fails at line 0. Fix: the store/entity/port
-knowledge goes into an adapter under `repositories/` or `providers/` that composes the mechanism.
+`Config.MechanismDirs` (JSON `mechanism_dirs`, relative to `SrcRoot`, default empty; RP-8) declares
+tech-agnostic machinery repositories compose (e.g. `infrastructure/writebehind`). The widening
+carries its own tripwires, same rule id (`checks_infrastructure_mechanism_dirs.go`):
+- entry validation: an entry not strictly under the infrastructure ring path, equal to / containing /
+  contained by `ProvidersDir`, `RepositoriesDir`, a `GeneratedDirs` entry or the settings module, or
+  a duplicate → config finding at line 0 (`mechanism dir `<dir>` must be a sub-dir of infrastructure/
+  disjoint from providers/, repositories/ and generated dirs`). A rejected entry widens nothing, so
+  `["infrastructure"]` cannot switch the loose-file check off.
+- stdlib-only: a file there importing a third-party package (`!Ctx.IsProjectImport` and not
+  `IsStdlib`) not on `ThirdPartyAllowEverywhere` fails (`… imports third-party `<pkg>`; a mechanism is
+  stdlib-only`); the per-ring `ThirdPartyAllow` lists do not apply.
+- no project knowledge: a project import outside the `utils` ring and its own dir fails, one finding
+  per import, naming the import.
+- only repositories compose a mechanism: a file under `ProvidersDir` importing a mechanism package
+  fails (`provider imports mechanism `<dir>`; only repositories compose a mechanism`); `bootstrap`
+  may import it to wire it. Generated dirs are never loaded, so this rule cannot see them.
+- a declared dir with no file (`Ctx.FilesUnderRel`) fails at line 0.
+
+Fix: the store/entity/port knowledge goes into a repository under `repositories/` that composes the
+mechanism; SDK/driver use goes into a provider.
 
 ## CA-23 Go form
 

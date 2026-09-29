@@ -93,9 +93,12 @@ type Config struct {
 	GeneratedDirs []string `json:"generated_dirs"`
 
 	// CA-22: infrastructure MECHANISM dirs (relative to SrcRoot, e.g. "infrastructure/writebehind"):
-	// tech-agnostic code shared by adapters. A file here satisfies CA-22's placement but may import
-	// no project package outside utils/ (a mechanism knows no store, entity or port). A declared
-	// dir that matches no file fails loudly. Empty by default.
+	// tech-agnostic code composed by repositories only (a provider importing one fails). A file
+	// here satisfies CA-22's placement but imports only stdlib, ThirdPartyAllowEverywhere and
+	// utils/ (a mechanism knows no store, entity, port or SDK). An entry must sit strictly under
+	// the infrastructure ring, disjoint from ProvidersDir, RepositoriesDir, GeneratedDirs and the
+	// settings module, and appear once — otherwise a line-0 config finding and it widens nothing.
+	// A declared dir that matches no file fails loudly. Empty by default.
 	MechanismDirs []string `json:"mechanism_dirs"`
 
 	// Sub-ring paths several checks need (relative to SrcRoot).
