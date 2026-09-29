@@ -579,3 +579,172 @@ describe("CA-23 template manifest: interactor dir vs policies/ dir", () => {
     expect(ca23Only(root)).toEqual([["CA-23", "src/use-cases/greetings/policies/farewell-policy.ts", "FarewellPolicy"]]);
   });
 });
+
+// ---- CA-24 sources-are-tracked: git-init'd tmp copies of clean_ok ----
+
+const HAS_GIT = spawnSync("git", ["--version"]).status === 0;
+
+function gitRepoFromClean(gitignore: string | null): string {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ca24-tracked-"));
+  fs.cpSync(path.join(FIXTURES, "clean_ok"), root, { recursive: true });
+  spawnSync("git", ["init", "-q"], { cwd: root });
+  if (gitignore !== null) fs.writeFileSync(path.join(root, ".gitignore"), gitignore);
+  return root;
+}
+
+describe.skipIf(!HAS_GIT)("CA-24 sources-are-tracked", () => {
+  it("a source file under an ignored `build` dir fails, naming the path and the .gitignore line", () => {
+    const root = gitRepoFromClean("build\n");
+    const buildDir = path.join(root, "src", "infrastructure", "providers", "build");
+    fs.mkdirSync(buildDir);
+    fs.writeFileSync(path.join(buildDir, "build-info-adapter.ts"), "export class BuildInfoAdapter {}\n");
+    const ignored = "src/infrastructure/providers/build/build-info-adapter.ts";
+    expect(runAll(root).map((f) => [f.ruleId, f.name, f.path, f.what, f.fix])).toEqual([
+      [
+        "CA-24",
+        "sources-are-tracked",
+        ignored,
+        `\`${ignored}\` is ignored by \`.gitignore:1:build\``,
+        "rename the package after what it holds (`build_info`, not `build`) or narrow the .gitignore pattern",
+      ],
+    ]);
+  });
+
+  it("an ignored build file (package.json) fails too", () => {
+    const root = gitRepoFromClean("package.json\n");
+    fs.writeFileSync(path.join(root, "package.json"), "{}\n");
+    expect(runAll(root).map((f) => [f.ruleId, f.path])).toEqual([["CA-24", "package.json"]]);
+  });
+
+  it("a clean git repo passes (a `!pattern` re-include is not a hit)", () => {
+    const root = gitRepoFromClean("*.log\n!src/domain/ok.ts\n");
+    const ctx = createCtx(TS_MODULE, root, defaultConfig());
+    expect(MECHANICAL_CHECKS["CA-24"]?.(ctx)).toEqual([]);
+  });
+
+  it("a non-git dir is N/A (null) and the CLI prints N/A", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ca24-nogit-"));
+    fs.cpSync(path.join(FIXTURES, "clean_ok"), root, { recursive: true });
+    const ctx = createCtx(TS_MODULE, root, defaultConfig());
+    expect(MECHANICAL_CHECKS["CA-24"]?.(ctx)).toBeNull();
+    expect(runCli("--root", root).stdout).toContain("N/A   CA-24  not adopted by this project");
+  });
+
+  it("CA-24 is S4", () => {
+    expect(SEVERITY["CA-24"]).toBe("S4");
+  });
+});
+
+// ---- CA-25 named-predicates-over-negated-compounds ----
+
+function ca25Findings(body: string, config: Config = defaultConfig()): Array<[string, number, string]> {
+  const root = cleanRepoWith(
+    "domain/guard.ts",
+    `export class Guard {\n  constructor(private readonly a: boolean, private readonly b: boolean) {}\n  check(n: number, m: number, s: boolean, x: boolean): boolean {\n    const a = this.a;\n    const b = this.b;\n    return ${body};\n  }\n}\n`,
+  );
+  return runAll(root, config).map((f) => [f.ruleId, f.line, f.what]);
+}
+
+describe("CA-25 named-predicates-over-negated-compounds", () => {
+  for (const body of ["!(a && b)", "!(a || b)", "!((a || b))"]) {
+    it(`\`${body}\` fails`, () => {
+      expect(ca25Findings(body)).toEqual([["CA-25", 6, "`!(...)` over an &&/||"]]);
+    });
+  }
+
+  for (const body of ["!a || !b", "n < m && !s", "!x", "!(n < m)"]) {
+    it(`\`${body}\` passes`, () => {
+      expect(ca25Findings(body)).toEqual([]);
+    });
+  }
+
+  it("negatedCompoundCheck: false reports N/A (null)", () => {
+    const config = { ...defaultConfig(), negatedCompoundCheck: false };
+    expect(ca25Findings("!(a && b)", config)).toEqual([]);
+    const root = cleanRepoWith("domain/guard.ts", "export const g = (a: boolean, b: boolean): boolean => !(a && b);\n");
+    expect(MECHANICAL_CHECKS["CA-25"]?.(createCtx(TS_MODULE, root, config))).toBeNull();
+  });
+
+  it("is on by default at S4 with the fix text", () => {
+    expect(defaultConfig().negatedCompoundCheck).toBe(true);
+    expect(SEVERITY["CA-25"]).toBe("S4");
+    const root = cleanRepoWith("domain/guard.ts", "export const g = (a: boolean, b: boolean): boolean => !(a && b);\n");
+    const hit = runAll(root).find((f) => f.ruleId === "CA-25");
+    expect(hit?.fix).toBe("extract a named predicate (`while (!this.drained())`); never De Morgan it into `!a || !b`");
+  });
+});
+
+// ---- CA-07 sibling repositories ----
+
+function repositoriesRepo(files: Record<string, string>): string {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ca07-siblings-"));
+  fs.cpSync(path.join(FIXTURES, "clean_ok"), root, { recursive: true });
+  for (const [rel, text] of Object.entries(files)) {
+    const full = path.join(root, "src", "infrastructure", rel);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, text);
+  }
+  return root;
+}
+
+const OPENSEARCH_REPO = "export class OpenSearchHitRepository {\n  constructor(private readonly size: number) {}\n}\n";
+const POSTGRES_HELPER = "export class RowMapper {\n  constructor(private readonly table: string) {}\n}\n";
+
+describe("CA-07 a repository never imports a sibling repository", () => {
+  it("repositories/postgres importing repositories/opensearch fails", () => {
+    const root = repositoriesRepo({
+      "repositories/opensearch/open-search-hit-repository.ts": OPENSEARCH_REPO,
+      "repositories/postgres/postgres-log-repository.ts":
+        `import { OpenSearchHitRepository } from "../opensearch/open-search-hit-repository";\n\nexport class PostgresLogRepository {\n  constructor(private readonly hits: OpenSearchHitRepository) {}\n}\n`,
+    });
+    expect(runAll(root).map((f) => [f.ruleId, f.path, f.line, f.what, f.fix])).toEqual([
+      [
+        "CA-07",
+        "src/infrastructure/repositories/postgres/postgres-log-repository.ts",
+        1,
+        "repository `postgres` imports sibling repository `opensearch`",
+        "needing another store's capability → a narrow interface owned by the consumer, satisfied structurally " +
+          "by the concrete repository, wired in bootstrap",
+      ],
+    ]);
+  });
+
+  it("a type-only import of a sibling repository fails too", () => {
+    const root = repositoriesRepo({
+      "repositories/opensearch/open-search-hit-repository.ts": OPENSEARCH_REPO,
+      "repositories/postgres/postgres-log-repository.ts":
+        `import type { OpenSearchHitRepository } from "../opensearch/open-search-hit-repository";\n\nexport class PostgresLogRepository {\n  constructor(private readonly hits: OpenSearchHitRepository) {}\n}\n`,
+    });
+    expect(runAll(root).map((f) => [f.ruleId, f.line, f.what])).toEqual([
+      ["CA-07", 1, "repository `postgres` imports sibling repository `opensearch`"],
+    ]);
+  });
+
+  it("a repository importing its own store subdir passes", () => {
+    const root = repositoriesRepo({
+      "repositories/postgres/row-mapper.ts": POSTGRES_HELPER,
+      "repositories/postgres/postgres-log-repository.ts":
+        `import { RowMapper } from "./row-mapper";\n\nexport class PostgresLogRepository {\n  constructor(private readonly rows: RowMapper) {}\n}\n`,
+    });
+    expect(runAll(root)).toEqual([]);
+  });
+
+  it("a repository importing a provider passes", () => {
+    const root = repositoriesRepo({
+      "repositories/postgres/postgres-log-repository.ts":
+        `import { OkAdapter } from "../../providers/ok";\n\nexport class PostgresLogRepository {\n  constructor(private readonly ok: OkAdapter) {}\n}\n`,
+    });
+    expect(runAll(root)).toEqual([]);
+  });
+
+  it("repositories-root files belong to no store: importing one, or from one, passes", () => {
+    const root = repositoriesRepo({
+      "repositories/opensearch/open-search-hit-repository.ts": OPENSEARCH_REPO,
+      "repositories/postgres/postgres-log-repository.ts":
+        `import { OkRepository } from "../ok-repository";\n\nexport class PostgresLogRepository {\n  constructor(private readonly ok: OkRepository) {}\n}\n`,
+      "repositories/composite-repository.ts":
+        `import { OpenSearchHitRepository } from "./opensearch/open-search-hit-repository";\n\nexport class CompositeRepository {\n  constructor(private readonly hits: OpenSearchHitRepository) {}\n}\n`,
+    });
+    expect(runAll(root)).toEqual([]);
+  });
+});

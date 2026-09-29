@@ -88,7 +88,7 @@ list. Criteria for what belongs on this list: `references/enforcement-and-hooks.
 | CA-04 ports-owned-inward | `checkCA04` (mechanical subset only; port-as-parameter-type + DTO mapping stay review) | `npx vitest run tests/architecture -t CA-04` |
 | CA-05 constructor-injection | `checkCA05` (scans `ClassDeclaration`s only — see TS form below; "constructs no collaborator" stays review) | `npx vitest run tests/architecture -t CA-05` |
 | CA-06 no-free-functions | `checkCA06` (TS form below) | `npx vitest run tests/architecture -t CA-06` |
-| CA-07 providers-and-repositories | `checkCA07` | `npx vitest run tests/architecture -t CA-07` |
+| CA-07 providers-and-repositories | `checkCA07` — plus: a file under `<repositoriesDir>/<a>/` importing a module under `<repositoriesDir>/<b>/` (b≠a, type-only imports included) fails ("repository `<a>` imports sibling repository `<b>`"); files at the repositories root belong to no store, so importing one or from one is not a sibling edge | `npx vitest run tests/architecture -t CA-07` |
 | CA-08 config-as-values | `checkCA08` | `npx vitest run tests/architecture -t CA-08` |
 | CA-09 no-service-locator | `checkCA09` (grep patterns + an AST pass for a top-level mutable `let`/`var`) | `npx vitest run tests/architecture -t CA-09` |
 | CA-10 fail-loud-boot | `checkCA10` (TS spelling below) | `npx vitest run tests/architecture -t CA-10` |
@@ -105,6 +105,8 @@ list. Criteria for what belongs on this list: `references/enforcement-and-hooks.
 | CA-21 adapters-take-data-not-policy | `checkCA21` (TS form below) | `npx vitest run tests/architecture -t CA-21` |
 | CA-22 infrastructure-holds-only-adapters | `checkCA22` (TS form below) | `npx vitest run tests/architecture -t CA-22` |
 | CA-23 placement-manifest | `checkCA23` (TS form below) — returns `null` (n/a, never FAIL) when `Config.placements` is empty | `npx vitest run tests/architecture -t CA-23` |
+| CA-24 sources-are-tracked (recommended, S4) | `checkCA24` — one `git check-ignore --stdin -v` over every hand-written `src/` file plus the build files present at the root (`package.json`, `package-lock.json`/`pnpm-lock.yaml`/`yarn.lock`, `tsconfig*.json`, `Dockerfile`); exit 0 → one finding per ignored path naming `<source>:<line>:<pattern>` (a `!pattern` re-include is skipped), 1 → none, other → one `.gitignore` finding "git check-ignore failed (exit <n>): <stderr>". Returns `null` (n/a) when git is missing or the root is not inside a work tree. Checks untracked files only (git never reports a tracked file as ignored) | `npx vitest run tests/architecture -t CA-24` |
+| CA-25 named-predicates-over-negated-compounds (S4) | `checkCA25` — a `PrefixUnaryExpression` (`!`) whose operand, parens stripped, is a `&&`/`\|\|` `BinaryExpression`. The De Morgan form `!a \|\| !b` and simple mixes (`n < m && !s`) are review-only. On by default; `Config.negatedCompoundCheck: false` returns `null` (n/a) | `npx vitest run tests/architecture -t CA-25` |
 
 Everything else in `rules.md` for each rule (the "why", the smell, the full fix) is prose; the
 table above is the mechanical half only.

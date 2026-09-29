@@ -13,11 +13,12 @@
  * section — read that file's banner comments for the "why" behind a shape; this file only calls
  * out where the TypeScript mechanics differ.
  *
- * Registration points (RP-1..RP-6, `references/enforcement-and-hooks.md`) all live in one place:
+ * Registration points (RP-1..RP-6 and RP-8, `references/enforcement-and-hooks.md`) all live in one place:
  * the object `defaultConfig()` returns, right below. Nothing else in this file is a registration
  * point; every check discovers code by globbing a ring directory.
  */
 
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as process from "node:process";
@@ -86,7 +87,7 @@ export async function loadTypeScript(root: string): Promise<TSModule> {
 }
 
 // =====================================================================================
-// Config — EVERY registration point lives here and nothing else does (RP-1..RP-6).
+// Config — EVERY registration point lives here and nothing else does (RP-1..RP-6, RP-8).
 // Override any of it with `--config <json>` (same key names) for a repo whose layout differs.
 // =====================================================================================
 
@@ -198,6 +199,9 @@ export interface Config {
   // Where to read path aliases (tsconfig `paths`) from, relative to repo root.
   tsconfigPath: string;
 
+  // CA-25: flag `!(a && b)` / `!(a || b)` (a negated compound; extract a named predicate).
+  negatedCompoundCheck: boolean;
+
   // CA-23: the closed-world placement manifest — every hand-written file under srcRoot matches
   // exactly one row, first match wins. Empty (the default) = not adopted (N/A), so a foreign-repo
   // audit never floods; this project declares its rows in `PROJECT_PLACEMENTS` (`projectConfig()`).
@@ -263,6 +267,7 @@ export function defaultConfig(): Config {
     queriesDir: null,
     sqlKeywordPattern: String.raw`\b(SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM|CREATE\s+TABLE|WITH)\b`,
     tsconfigPath: "tsconfig.json",
+    negatedCompoundCheck: true,
     placements: [], // CA-23 not adopted by default; a project supplies its own (projectConfig)
     bannedTypeSuffixes: ["Driver", "Scheduler"],
   };
@@ -880,6 +885,14 @@ export function checkCA06(ctx: Ctx): Finding[] {
 // CA-07 providers-and-repositories
 // =====================================================================================
 
+/** The store sub-dir `<a>` of a srcRoot-relative path under `<repositoriesDir>/<a>/`, or null for a
+ * path outside repositoriesDir or a file at its root (root files belong to no store). */
+function repositoryStoreDir(rel: string, repositoriesPrefix: string): string | null {
+  if (!rel.startsWith(repositoriesPrefix)) return null;
+  const parts = rel.slice(repositoriesPrefix.length).split("/");
+  return parts.length >= 2 ? (parts[0] ?? null) : null;
+}
+
 export function checkCA07(ctx: Ctx): Finding[] {
   const findings: Finding[] = [];
   const providersPrefix = `${ctx.config.providersDir}/`;
@@ -907,7 +920,25 @@ export function checkCA07(ctx: Ctx): Finding[] {
         }
       }
     } else if (rel.startsWith(repositoriesPrefix)) {
+      const ownStore = repositoryStoreDir(rel, repositoriesPrefix);
       for (const edge of ctx.importEdges(file)) {
+        const targetStore = edge.resolvedPath
+          ? repositoryStoreDir(toPosix(path.relative(ctx.srcRoot, edge.resolvedPath)), repositoriesPrefix)
+          : null;
+        if (ownStore !== null && targetStore !== null && targetStore !== ownStore) {
+          findings.push(
+            makeFinding(
+              "CA-07",
+              "providers-and-repositories",
+              ctx.relPath(file),
+              edge.line,
+              `repository \`${ownStore}\` imports sibling repository \`${targetStore}\``,
+              "needing another store's capability → a narrow interface owned by the consumer, satisfied " +
+                "structurally by the concrete repository, wired in bootstrap",
+              stem(file),
+            ),
+          );
+        }
         if (edge.typeOnly || edge.resolvedRing !== null) continue;
         if (isBuiltin(edge.specifier)) continue;
         const top = topLevelPackage(edge.specifier);
@@ -2010,6 +2041,119 @@ export function checkCA23(ctx: Ctx): Finding[] | null {
 }
 
 // =====================================================================================
+// CA-24 sources-are-tracked
+// =====================================================================================
+
+// A source file matched by .gitignore is missing from every checkout and image while every test
+// stays green (a `build/` package under a root `build` pattern). One `git check-ignore --stdin -v`
+// over the hand-written sources plus the build files present. N/A outside a git work tree.
+
+const BUILD_FILES = ["package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "Dockerfile"];
+
+function trackedCandidates(ctx: Ctx): string[] {
+  const rootEntries = fs.readdirSync(ctx.repoRoot, { withFileTypes: true }).filter((e) => e.isFile());
+  const buildFiles = rootEntries
+    .map((e) => e.name)
+    .filter((n) => BUILD_FILES.includes(n) || /^tsconfig.*\.json$/.test(n));
+  return [...ctx.files().map((f) => ctx.relPath(f)), ...buildFiles].sort();
+}
+
+function insideGitWorkTree(root: string): boolean {
+  const probe = spawnSync("git", ["rev-parse", "--is-inside-work-tree"], { cwd: root, encoding: "utf8" });
+  return probe.error === undefined && probe.status === 0 && probe.stdout.trim() === "true";
+}
+
+export function checkCA24(ctx: Ctx): Finding[] | null {
+  if (!insideGitWorkTree(ctx.repoRoot)) return null;
+  const name = "sources-are-tracked";
+  const input = `${trackedCandidates(ctx).join("\n")}\n`;
+  const run = spawnSync("git", ["check-ignore", "--stdin", "-v"], { cwd: ctx.repoRoot, input, encoding: "utf8" });
+  if (run.status === 1) return [];
+  if (run.status !== 0) {
+    return [
+      makeFinding(
+        "CA-24",
+        name,
+        ".gitignore",
+        0,
+        `git check-ignore failed (exit ${run.status ?? -1}): ${(run.stderr || String(run.error ?? "")).trim()}`,
+        "fix the git error and rerun",
+      ),
+    ];
+  }
+  const findings: Finding[] = [];
+  for (const line of run.stdout.split("\n")) {
+    const tab = line.indexOf("\t");
+    if (tab < 0) continue;
+    const source = line.slice(0, tab);
+    const ignored = line.slice(tab + 1);
+    // `-v` also prints paths a `!pattern` re-includes; those are not ignored.
+    if (/^.*?:\d+:!/.test(source)) continue;
+    findings.push(
+      makeFinding(
+        "CA-24",
+        name,
+        ignored,
+        0,
+        `\`${ignored}\` is ignored by \`${source}\``,
+        "rename the package after what it holds (`build_info`, not `build`) or narrow the .gitignore pattern",
+        ignored,
+      ),
+    );
+  }
+  return findings.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+// =====================================================================================
+// CA-25 named-predicates-over-negated-compounds
+// =====================================================================================
+
+// `!(a && b)` hides the condition's meaning; a named predicate states it. Only the negated-compound
+// half is mechanical: the De Morgan form `!a || !b` is an ordinary guard, left to review.
+
+function isLogicalCompound(ts: TSModule, node: import("typescript").Expression): boolean {
+  const inner = unwrapParens(ts, node);
+  if (!ts.isBinaryExpression(inner)) return false;
+  const op = inner.operatorToken.kind;
+  return op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.BarBarToken;
+}
+
+function isNegatedCompound(ts: TSModule, node: TSNode): boolean {
+  return (
+    ts.isPrefixUnaryExpression(node) &&
+    node.operator === ts.SyntaxKind.ExclamationToken &&
+    isLogicalCompound(ts, node.operand)
+  );
+}
+
+export function checkCA25(ctx: Ctx): Finding[] | null {
+  if (!ctx.config.negatedCompoundCheck) return null;
+  const ts = ctx.ts;
+  const findings: Finding[] = [];
+  for (const file of ctx.files()) {
+    const sf = ctx.sourceFile(file);
+    const visit = (node: TSNode): void => {
+      if (isNegatedCompound(ts, node)) {
+        findings.push(
+          makeFinding(
+            "CA-25",
+            "named-predicates-over-negated-compounds",
+            ctx.relPath(file),
+            ctx.lineOf(node, sf),
+            "`!(...)` over an &&/||",
+            "extract a named predicate (`while (!this.drained())`); never De Morgan it into `!a || !b`",
+            stem(file),
+          ),
+        );
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+  }
+  return findings;
+}
+
+// =====================================================================================
 // RP-1 / RP-5 meta-checks
 // =====================================================================================
 
@@ -2104,6 +2248,8 @@ export const MECHANICAL_CHECKS: Record<string, (ctx: Ctx) => Finding[] | null> =
   "CA-21": checkCA21,
   "CA-22": checkCA22,
   "CA-23": checkCA23, // returns null (n/a) when not adopted
+  "CA-24": checkCA24, // returns null (n/a) outside a git work tree
+  "CA-25": checkCA25, // returns null (n/a) when negatedCompoundCheck is false
 };
 
 export const SEVERITY: Record<string, string> = {
@@ -2129,6 +2275,8 @@ export const SEVERITY: Record<string, string> = {
   "CA-21": "S1",
   "CA-22": "S1",
   "CA-23": "S3",
+  "CA-24": "S4",
+  "CA-25": "S4",
   "RP-1": "S1",
   "RP-3": "S1",
   "RP-4": "S1",
