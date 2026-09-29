@@ -16,8 +16,10 @@ infrastructure-root cleanup (commit `d696e3c3`): CA-22 and the CA-17 relocation 
 file (`references/project-docs.md`) and the design-first packet list come from it. `R14` marks the
 chat-v2 interactor/policy split (commit `75bbc090`): the `use_cases/<feature>/policies/` home and
 CA-23's closed interactor-verb / policy-role-noun allow-lists come from it. `R15` marks the
-chat-v2 write-behind split (commit `28e44cd7`, generic buffer vs retrieval adapter): CA-22's `mechanism_dirs` and
-their import tripwire come from it.
+chat-v2 write-behind split (commit `28e44cd7`, generic buffer vs retrieval adapter): CA-22's `mechanism_dirs`,
+their import tripwire and CA-07's sibling-repository check (its "write-behind adapters never bind to a
+concrete store" contract, generalised) come from it. A bare commit hash cites a chat-v2 commit with no
+plan behind it: `8d86ef2b` (with its lesson) gives CA-24, `b9ca0526` gives CA-25.
 
 ## Layer map (rings)
 
@@ -56,7 +58,7 @@ Directory names are the contract: every check discovers code by ring directory
 | S1 structural | wrong dependency direction or hidden wiring; spreads with every copy | CA-01 CA-02 CA-07 CA-09 CA-15 CA-16 CA-21 CA-22 |
 | S2 silent-corruption | turns a mis-wire into a wrong value instead of a crash | CA-10 CA-11 CA-12 CA-13 CA-14 |
 | S3 shape | makes code untestable or unreviewable, no wrong value yet | CA-03 CA-04 CA-05 CA-06 CA-08 CA-17 CA-20 CA-23 |
-| S4 recommended | adopt when the project has the trigger (SQL, test-support helpers) | CA-18 CA-19 |
+| S4 recommended | adopt when the project has the trigger (SQL, test-support helpers, a git work tree); code-shape hygiene | CA-18 CA-19 CA-24 CA-25 |
 
 ## Provenance table
 
@@ -68,7 +70,7 @@ Directory names are the contract: every check discovers code by ring directory
 | CA-04 | ports-owned-inward | P1 ("no ports") | import-contract + review |
 | CA-05 | constructor-injection | **R1** | AST + review |
 | CA-06 | no-free-functions | **R3** | AST |
-| CA-07 | providers-and-repositories | **R2** | import-contract |
+| CA-07 | providers-and-repositories | **R2**, R15 | import-contract |
 | CA-08 | config-as-values | P1 ("settings read everywhere") | import-contract |
 | CA-09 | no-service-locator | P1, plan-2 §5 | grep/AST |
 | CA-10 | fail-loud-boot | P1, L (import guards) | grep/AST |
@@ -85,6 +87,8 @@ Directory names are the contract: every check discovers code by ring directory
 | CA-21 | adapters-take-data-not-policy | **D** | import-contract |
 | CA-22 | infrastructure-holds-only-adapters | **R12, R15** | directory scan |
 | CA-23 | placement-manifest | **R13** | directory + AST scan (N/A until adopted) |
+| CA-24 | sources-are-tracked (recommended) | L `8d86ef2b` | `git check-ignore` (N/A outside a git work tree) |
+| CA-25 | named-predicates-over-negated-compounds (recommended) | `b9ca0526` | AST (the De Morgan flip: review) |
 
 ---
 
@@ -144,11 +148,11 @@ Directory names are the contract: every check discovers code by ring directory
 
 ## CA-07 providers-and-repositories
 
-- **Rule:** infrastructure splits in two. **Providers** open a service (pool, search cluster, HTTP client, model, file tree), own its lifecycle (`open`/`aclose`), and are the only code that reads settings or imports an SDK/driver. **Repositories** implement ports over providers and build port records; they import no settings and no driver.
-- **Why:** R2. Before the split, adapters read ~45 settings fields and drove clients directly. During the split, error classes placed in provider modules dragged `httpx`+`Settings` into repositories through a TRANSITIVE import (lesson D13); the tempting "allow indirect imports" flip would have deleted the rule.
-- **Smell:** a repository importing an HTTP/DB library; a repository reading settings; an adapter that both opens a pool and parses rows.
-- **Fix:** split the class along transport vs parse. Types both halves need at runtime (errors, driver-free DTOs) live in a driver-free sibling module (`providers/<tech>/<tech>_error`), re-exported by the provider. Type-only imports behind the language's type-only import form.
-- **Tripwire:** import-contract — layers `repositories → providers | generated`; `repositories` and `interfaces` allowed only stdlib + project + an allow-list (transitive).
+- **Rule:** infrastructure splits in two. **Providers** open a service (pool, search cluster, HTTP client, model, file tree), own its lifecycle (`open`/`aclose`), and are the only code that reads settings or imports an SDK/driver. **Repositories** implement ports over providers and build port records; they import no settings and no driver. A repository never imports a sibling repository: a file under `repositories/<a>/` imports nothing under `repositories/<b>/` (b ≠ a).
+- **Why:** R2. Before the split, adapters read ~45 settings fields and drove clients directly. During the split, error classes placed in provider modules dragged `httpx`+`Settings` into repositories through a TRANSITIVE import (lesson D13); the tempting "allow indirect imports" flip would have deleted the rule. R15: chat-v2's write-behind retrieval adapter needed the Postgres store's write, and its contract "write-behind adapters never bind to a concrete store" kept it on a consumer-owned `RetrievalLogStore` Protocol instead of an import; generalised here to every pair of repository dirs.
+- **Smell:** a repository importing an HTTP/DB library; a repository reading settings; an adapter that both opens a pool and parses rows; a repository importing another tech's repository to reuse its write.
+- **Fix:** split the class along transport vs parse. Types both halves need at runtime (errors, driver-free DTOs) live in a driver-free sibling module (`providers/<tech>/<tech>_error`), re-exported by the provider. Type-only imports behind the language's type-only import form. A repository needing a sibling's capability → a narrow Protocol owned by the consumer, satisfied structurally by the sibling repository, wired in the composition root.
+- **Tripwire:** import-contract — layers `repositories → providers | generated`; `repositories` and `interfaces` allowed only stdlib + project + an allow-list (transitive). A file under `repositories/<a>/` importing `repositories/<b>/` (b ≠ a) fails: what "repository `<a>` imports sibling repository `<b>`", fix "consumer-owned narrow Protocol satisfied structurally, wired in bootstrap". Type-only imports count. Files directly in `repositories/` belong to no store (shared): never flagged in either direction (root → `<b>`, `<a>` → root, root → root).
 - **Scope:** `infrastructure/`.
 
 ## CA-08 config-as-values
@@ -294,6 +298,24 @@ Directory names are the contract: every check discovers code by ring directory
 - **Fix:** find the file's row (the project's `docs/architecture.md` "Where does new code go"). The class name fails → rename it for its role, or move the file where that role lives (a policy → `policies/`, an interactor → the feature dir). A genuinely new verb or role noun → add it to that allow-list deliberately, in review; never replace the list with `\w+`. No row fits → STOP and ask. A genuinely new kind of file gets a new narrow row plus a docs row in the same change. Never widen an existing row, never park the file at a root. A dead row → delete it, or fix its glob if the files moved.
 - **Tripwire:** directory + AST scan over the source root (generated dirs skipped). It checks four things: (a) a file that matches no row; (b) a public top-level type whose name does not fullmatch its row's pattern; (c) a type with a banned suffix; (d) a row that matches no file. Globs are repo-root relative: `*` never crosses `/`, `**` matches any depth (`app/**/__init__.py` also matches `app/__init__.py`), `?` is one non-`/` character. Config: `placements` (list of `{glob, role, class_names: regex | null}`, where null means not name-policed and `(?!)` means the file may hold no type) and `banned_type_suffixes`. With `placements` empty, the audit reports `N/A CA-23 not adopted`, like CA-18. The "no catch-all" part is review-only.
 - **Scope:** all hand-written source under the source root. The `init` template ships adopted: its manifest covers its own tree.
+
+## CA-24 sources-are-tracked (recommended)
+
+- **Rule:** no hand-written source file under the source root, and no build file (`pyproject.toml`/`uv.lock`, `package.json`/lockfile, `go.mod`/`go.sum`, `Dockerfile`), is matched by `.gitignore`.
+- **Why:** L `8d86ef2b`. chat-v2 added `providers/build/build_sha_reader.py`; the root `.gitignore:66: build` matched the package at any depth. All 860 tests were green because the file was on disk, but it was absent from every clean checkout and from the image. Review caught it; the package became `build_info/`.
+- **Smell:** a package named after a build-artifact pattern (`build`, `dist`, `out`, `target`, `vendor`); a new file `git status` never lists.
+- **Fix:** rename the package after what it holds (`build_info`, not `build`) or narrow the .gitignore pattern.
+- **Tripwire:** one `git check-ignore --stdin -v` (without `--no-index`) from the repo root over every hand-written source file plus the build files present — py `pyproject.toml`, `uv.lock`, `Dockerfile` (`Config.build_files`); ts `package.json`, the lockfile (`package-lock.json`/`pnpm-lock.yaml`/`yarn.lock`), `tsconfig*.json`, `Dockerfile`; go `go.mod`, `go.sum`, `Dockerfile`. Only untracked ignored files are caught: git never reports a tracked file as ignored. Per ignored path: path = the file, line 0, what "`<path>` is ignored by `<source>:<line>:<pattern>`"; a `!pattern` re-include is skipped. A git failure is one `.gitignore` finding "git check-ignore failed (exit <n>): <stderr>", fix "fix the git error and rerun". N/A outside a git work tree or without git (e.g. inside the image).
+- **Scope:** the source root + the build files at the project root.
+
+## CA-25 named-predicates-over-negated-compounds (recommended)
+
+- **Rule:** no `not (...)` / `!(...)` over an `and`/`or`: extract a named predicate (`while not self._drained()`). Never De Morgan it into `not a or not b`. Simple inline mixes (`n < m and not s`) are fine.
+- **Why:** `b9ca0526`. chat-v2's write-behind loop read `while not (self._stopping.is_set() and self._queue.empty())`; it became `while not self._drained()` (+ `_idle()`). A code-shape rule, not a ring rule. It lives in this skill because agents write the shape, review misses it, and the AST check is exact.
+- **Smell:** a negated parenthesised compound in a loop or guard; the same condition hand-flipped by De Morgan.
+- **Fix:** a private predicate method (or local named boolean) named for the state it tests (`_drained`, `_idle`); negate the name, not the expression.
+- **Tripwire:** AST — a negation whose operand (parentheses stripped) is an `and`/`or` fails. Exact, no false positives. On by default; config switch py `negated_compound_check`, ts `negatedCompoundCheck`, go `NegatedCompoundCheck` — switched off, the rule reports N/A. The De Morgan flip stays review-only: `not a or not b` is the same shape as an ordinary guard.
+- **Scope:** all hand-written source (generated dirs skipped).
 
 ---
 

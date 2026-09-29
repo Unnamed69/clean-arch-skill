@@ -55,7 +55,7 @@ No row fits → STOP and ask. Never park a file at a package root and never wide
 | CA-04 ports-owned-inward | use cases reach out only via ports; ports own crossing records; DTOs to handlers |
 | CA-05 constructor-injection | collaborators arrive via constructor; never constructed inside |
 | CA-06 no-free-functions | free functions only: utils helpers, constructors, entry point |
-| CA-07 providers-and-repositories | providers open services + read settings; repositories implement ports over them |
+| CA-07 providers-and-repositories | providers open services + read settings; repositories implement ports over them; a repository never imports a sibling repository (consumer-owned Protocol instead) |
 | CA-08 config-as-values | settings read in providers/bootstrap only; inner rings get config records |
 | CA-09 no-service-locator | no state-bag / container lookups |
 | CA-10 fail-loud-boot | no import guards, no degraded mode |
@@ -72,6 +72,8 @@ No row fits → STOP and ask. Never park a file at a package root and never wide
 | CA-21 adapters-take-data-not-policy | providers/repositories import only use-case ports/dto/errors/config; the interactor passes WHAT, the adapter decides HOW |
 | CA-22 infrastructure-holds-only-adapters | infrastructure holds only `providers/`, `repositories/`, generated code, declared mechanism dirs and settings; nothing loose at its root; a mechanism is stdlib-only (+ everywhere list), imports nothing first-party but `utils/`, and is composed by repositories only |
 | CA-23 placement-manifest | every source file matches one placement row (glob → role → type-name pattern); no `*Driver`/`*Scheduler` types; no dead rows |
+| CA-24 sources-are-tracked | no source or build file matched by `.gitignore`; name packages after what they hold (`build_info`, not `build`) |
+| CA-25 named-predicates-over-negated-compounds | no `not (...)`/`!(...)` over and/or: a named predicate, never a De Morgan flip |
 
 Full text, incidents and exemptions: the `clean-arch` skill, `references/rules.md`.
 
@@ -136,7 +138,7 @@ When the service is nested (monorepo), also add ONE line to the repo-root `CLAUD
 - No row fits → STOP and ask the user. Never park a file at a package root, never add an exemption, never widen a check, contract or placement row.
 - A new kind of file needs a new docs row AND a new `placements` row in `<arch test file>`, in the same change.
 - A docstring/comment explaining why a file lives where it does is itself a finding — stop and report it.
-- An adapter needing another store's capability → a narrow interface owned by the consumer, satisfied structurally by the concrete repository, wired in `<wiring module>` — never an import of it.
+- An adapter needing another store's capability → a narrow interface owned by the consumer, satisfied structurally by the concrete repository, wired in `<wiring module>` — never an import of it; a repository never imports a sibling repository.
 - <Mechanism dirs (`<mechanism dirs>`): stdlib-only, composed by repositories only; a provider never imports one.>
 
 ## Naming
@@ -156,6 +158,7 @@ When the service is nested (monorepo), also add ONE line to the repo-root `CLAUD
 - A tripwire fails → STOP and report it verbatim. Never narrow, skip or exempt it, and never edit the check to make your change pass.
 - <Audit: `<audit command>` (expect: <N/A list>, e.g. `N/A CA-18`, `N/A CA-23` when the manifest lives in a project test).>
 - Comments terse: what + params + load-bearing contract; no plan/revision/refactor-history citations.
+- No `not (...)` over an `and`/`or` (TS/Go: `!(...)` over `&&`/`||`): extract a named predicate (`while not self._drained()` / `while (!this.drained())`). Never De Morgan it into `not a or not b` / `!a || !b`. Simple inline mixes (`n < max and not stopping`) are fine.
 ```
 
 Before writing it, fill every `<…>`. Delete the hook line if the stop-gate was not installed, the
