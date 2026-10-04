@@ -29,7 +29,7 @@ leaves code silently unchecked.
 | RP-4 | Refactor only: existing violations at ratchet start | `arch-baseline` file (generated, rule id + `path:symbol`, no line numbers) | a NEW violation fails; a FIXED violation still listed fails: `baseline entry resolved; remove it (RP-4)` — shrink-only |
 | RP-5 | Wiring module renamed/moved (CA-15 scans it by path) | `WIRING_MODULE` constant in the arch test | `wiring module not found at <path>; update WIRING_MODULE (RP-5)` |
 | RP-6 | New generated-code directory | `GENERATED_DIRS` in the arch test | hand-written-code checks fire on the generated files (loud, obvious) |
-| RP-7 | A new KIND of file (no existing placement row fits), or a kind of file disappears (CA-23; only once the project has adopted a placement manifest) | the `placements` manifest in the arch test config, plus the matching row in `docs/architecture.md` "Where does new code go" | `<file> matches no placement row` / `placement row <glob> matches no file` |
+| RP-7 | A new KIND of file (no existing placement row fits), or a kind of file disappears (CA-23; only once the project has adopted a placement manifest) | the `placements` manifest in the arch test config, plus the matching row in `ARCHITECTURE.md` "Where does new code go" | `<file> matches no placement row` / `placement row <glob> matches no file` |
 | RP-8 | A new tech-agnostic mechanism dir under `infrastructure/` (stdlib-only machinery composed by repositories, CA-22), or one moves/disappears | `mechanism_dirs` (TS `mechanismDirs`) in the arch test config; entry strictly under `infrastructure/`, disjoint from providers/repositories/generated/settings | forgotten: its files fail as loose modules (CA-22); stale: `mechanism dir <d> matches no source file`; invalid entry: fails naming the entry |
 
 ### Everywhere-allowed libraries (global RP-2)
@@ -63,7 +63,7 @@ review — never replaced by `\w+`.
 
 ## Where checks run
 
-1. **Primary — the normal test suite.** Arch tests live in the unit suite (`tests/unit/test_architecture.*` or the lang equivalent). No hook needed; `<test command>` alone goes red. Import contracts run with no cache.
+1. **Primary — the normal test suite.** Arch tests live in the unit suite (`tests/unit/test_architecture.*` or the lang equivalent). No hook needed; `<test command>` alone goes red. Import contracts run with no cache. The docs check (`lang/<lang>.md` §Docs check) runs there too; it is not a CA rule, and its one config edit, declaring a generated doc, fails loudly when forgotten.
 2. **Optional — pre-commit hook.** Runs the arch tests only (fast, seconds). Opt-in.
 3. **Optional — CI job.** Runs the full audit (arch tests + import contracts + type-check of support helpers + generator diff). Opt-in.
 4. **Optional — agent stop-gate** (only where the agent supports hooks: Claude Code `Stop`/`SubagentStop` in `.claude/settings.json`). The agent cannot end a turn, and a subagent cannot hand back, while the arch gate is red. Otherwise an agent can finish with checks red or never run. Same protocol below; mechanics in §Agent stop-gate. Agents without hooks: skip this option.
@@ -75,9 +75,9 @@ Never auto-install. In order:
 1. Fill in and show the user the warning block below, verbatim apart from the `<…>` fields.
 2. Ask the user to choose (Claude Code: `AskUserQuestion`, multi-select; other agents: ask in chat): "Install pre-commit hook", "Install CI job", "Install agent stop-gate (Claude Code Stop/SubagentStop hook)", "Skip — tests only". Offer the stop-gate only when the agent is Claude Code. Stop and wait for the answer.
 3. Install exactly what was chosen. Nothing when skipped. The stop-gate follows §Agent stop-gate step by step.
-4. Record the decision (choice, date, files written, uninstall command) in the project's `docs/architecture.md` §Enforcement decisions.
+4. Record the decision (choice, date, files written, uninstall command) in the project's `ARCHITECTURE.md` §Enforcement decisions.
 
-Done when: the decision row exists in `docs/architecture.md`, and — if something was installed — one run of it passed (for the stop-gate: the green and the red hand-test below).
+Done when: the decision row exists in `ARCHITECTURE.md`, and — if something was installed — one run of it passed (for the stop-gate: the green and the red hand-test below).
 
 ### Warning block (show verbatim)
 
@@ -102,7 +102,7 @@ You will need to edit check config ONLY at these registration points:
   RP-4 ratchet baseline (refactor only, shrink-only) -> <baseline file>
   RP-5 wiring module moved               -> <arch test file>
   RP-6 new generated-code directory      -> <arch test file>
-  RP-7 new kind of file (placement row)  -> <arch test file> placements + docs/architecture.md
+  RP-7 new kind of file (placement row)  -> <arch test file> placements + ARCHITECTURE.md
   RP-8 new mechanism dir (infrastructure/<m>/) -> <arch test config> mechanism_dirs
 A new component inside an existing ring needs NO config.
 Forgetting a registration point fails the check loudly with the file to edit.
@@ -131,7 +131,7 @@ Install steps (only after the user chose it in §Install protocol):
 
 1. Copy `templates/hooks/arch-gate.sh` to `<service>/scripts/arch-gate.sh` and `chmod +x` it. Set the three variables at the top from `lang/<lang>.md` §Hook commands: `SERVICE_DIR_FROM_SCRIPT` (`..`), `GATE_CMD` (the arch test command, fail-fast) and `WATCH_REGEX` (the kit's source and config files).
 2. **Merge, never overwrite**, `.claude/settings.json` at the REPO root (the project dir Claude Code opens). If the file exists, add the two entries from the snippet to the existing `hooks.Stop` / `hooks.SubagentStop` arrays and keep every other key and hook. In the command, replace `<service>` with the service path relative to the repo root, or drop the `/<service>` segment when the service is the repo root. Keep `"$CLAUDE_PROJECT_DIR"` quoted.
-3. **Check that the settings file can be committed:** `git check-ignore -v .claude/settings.json`. If it prints a match, the file is ignored and the gate would exist only on this machine. Tell the user which `.gitignore` line matches. Propose replacing a `/.claude/` rule with `/.claude/*` plus `!/.claude/settings.json` (chat-v2's `.gitignore` ignored `/.claude/` and made the gate uncommittable). Apply the change only when the user says yes. If they say no, record in `docs/architecture.md` that the gate is local-only.
+3. **Check that the settings file can be committed:** `git check-ignore -v .claude/settings.json`. If it prints a match, the file is ignored and the gate would exist only on this machine. Tell the user which `.gitignore` line matches. Propose replacing a `/.claude/` rule with `/.claude/*` plus `!/.claude/settings.json` (chat-v2's `.gitignore` ignored `/.claude/` and made the gate uncommittable). Apply the change only when the user says yes. If they say no, record in `ARCHITECTURE.md` that the gate is local-only.
 4. `bash -n <service>/scripts/arch-gate.sh`.
 5. Hand-test all three cases, with the hook JSON on stdin as Claude Code sends it:
    - **No-op:** clean tree → `echo '{}' | <service>/scripts/arch-gate.sh; echo $?` prints `0`, no output.
@@ -139,4 +139,4 @@ Install steps (only after the user chose it in §Install protocol):
    - **Green:** delete the probe, touch a watched file → exit `0`.
 6. Record the decision row (files: the script and `.claude/settings.json`; uninstall: remove the two entries and the script). Tell the user to start a new Claude Code session so the hook loads; `/hooks` lists it.
 
-**Project-owned tripwires.** When the project keeps its own arch tests/import contracts (chat-v2: import-linter + `test_module_placement.py`) instead of running the kit checks as its arch test, `GATE_CMD` is the project's gate and does NOT include the kit audit. A committed hook cannot rely on a machine-local path (`~/.claude/skills/…`), so the kit audit stays **orchestrator-run** (after every packet, `references/refactor-playbook.md` §Packet-sized delegation) — unless the kit's checks file is vendored at a repo-relative path; then chain it into `GATE_CMD` (`<project gate> && <vendored audit> --root . --config <config>`). Record which in `docs/architecture.md`. Such an adopter sees `N/A CA-23` from the audit when its manifest lives in its own test; expected.
+**Project-owned tripwires.** When the project keeps its own arch tests/import contracts (chat-v2: import-linter + `test_module_placement.py`) instead of running the kit checks as its arch test, `GATE_CMD` is the project's gate and does NOT include the kit audit. A committed hook cannot rely on a machine-local path (`~/.claude/skills/…`), so the kit audit stays **orchestrator-run** (after every packet, `references/refactor-playbook.md` §Packet-sized delegation) — unless the kit's checks file is vendored at a repo-relative path; then chain it into `GATE_CMD` (`<project gate> && <vendored audit> --root . --config <config>`). Record which in `ARCHITECTURE.md`. Such an adopter sees `N/A CA-23` from the audit when its manifest lives in its own test; expected.

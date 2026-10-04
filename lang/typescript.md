@@ -435,3 +435,31 @@ S1→S4). Read-only; never writes except `--write-baseline`. Resolves `typescrip
 repo first (see §The one dependency above), so it audits a repo whose `node_modules` was never
 installed for THIS skill, only for itself — and even a repo with no `typescript` at all, via the
 skill's own fallback copy.
+
+## Docs check
+
+Not an architecture rule: no CA id, no baseline. `tests/docs/docs-check.ts` (stdlib only,
+erasable TypeScript) checks the knowledge base `references/project-docs.md` lays out;
+`tests/docs/docs.test.ts` runs it inside `npm test`, one test per check (`npx vitest run tests/docs
+-t links`); `npm run docs` is the CLI.
+
+| Check | Fails on |
+|---|---|
+| `required` | a missing required file or directory (`requiredFiles`, `requiredDirs`; an empty dir needs a `.gitkeep`) |
+| `agents-size` | `AGENTS.md` over `agentsMaxLines` (150) lines |
+| `reachable` | `AGENTS.md` not linking `docs/README.md` and `ARCHITECTURE.md`; a `docs/**/*.md` not reachable from `docs/README.md` through relative links (a link to a directory means its `index.md`, else `README.md`); a file in the frozen `docs/legacy/` its `index.md` does not list, or that folder without an `index.md` |
+| `links` | a relative link (inline, image or reference definition; code spans and fenced blocks skipped; URLs and bare anchors ignored) in `AGENTS.md`, `CLAUDE.md`, `ARCHITECTURE.md` or `docs/**` that does not resolve; `docs/legacy/` is exempt, its `index.md` is checked |
+| `generated` | a declared generated doc that is missing, whose command fails, or whose content differs from the command's stdout; a file under `docs/generated/` (besides its `README.md`) no generator declares |
+
+Config: `defaultConfig()` at the top of `docs-check.ts` (the project owns its copy), or `--config
+<json>` with the same camelCase keys. A generated doc is declared as `generators: [{doc:
+"docs/generated/<name>.md", command: "<prints it>"}]`; the command runs under `sh` from the root.
+
+```sh
+node tests/docs/docs-check.ts --root <repo> [--config <json>] [--format text|json]
+```
+
+Exit 1 on any finding, in the kit's `FAIL / what / fix` shape; `fix` carries the remediation. The
+template ships its knowledge base filled for the example service, so it passes as copied.
+Selftest: `selftest/typescript/docs-check.test.ts` (the template's knowledge base is the clean
+fixture; each failure mode plants one change in a temp copy).

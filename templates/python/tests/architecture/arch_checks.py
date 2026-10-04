@@ -219,8 +219,8 @@ POLICY_NAME = r"\w+(Renderer)"
 INTERACTOR_NAME = r"(Create)\w+"
 
 # RP-7: this project's placement manifest (CA-23). Every hand-written file under `src_root` must
-# match a row; a new KIND of file needs a new row here (and a row in docs/architecture.md "Where
-# does new code go") in the same change. No row fits -> STOP and ask; never widen a row to pass.
+# match a row; a new KIND of file needs a new row here (and a row in ARCHITECTURE.md "Where does
+# new code go") in the same change. No row fits -> STOP and ask; never widen a row to pass.
 PROJECT_PLACEMENTS: list[dict] = [
     {"glob": "app/**/__init__.py", "role": "package marker", "class_names": NO_CLASSES},
     {"glob": "app/main.py", "role": "process entry point: main()", "class_names": NO_CLASSES},
@@ -1690,7 +1690,7 @@ def check_ca_23(ctx: Ctx) -> list[Finding] | None:
                     rel,
                     1,
                     f"`{rel}` matches no placement row",
-                    "find its row in docs/architecture.md 'Where does new code go'; none fits -> STOP "
+                    "find its row in ARCHITECTURE.md 'Where does new code go'; none fits -> STOP "
                     "and ask. Never park it at a root or widen a row (RP-7)",
                     path.stem,
                 )

@@ -186,6 +186,34 @@ python3 tests/architecture/arch_checks.py --root <repo-root> [--config <json>] [
 Exit code 1 on any FAIL (matches `SKILL.md` Mode: audit report shape — FAIL/REVIEW, ranked S1→S4).
 Read-only; never writes except `--write-baseline`.
 
+## Docs check
+
+Not an architecture rule: no CA id, no baseline. `tests/docs/docs_check.py` (stdlib only)
+checks the knowledge base `references/project-docs.md` lays out; `tests/docs/test_docs.py` runs it
+inside `uv run pytest`, one test per check (`uv run pytest tests/docs -q -k links`).
+
+| Check | Fails on |
+|---|---|
+| `required` | a missing required file or directory (`Config.required_files`, `required_dirs`; an empty dir needs a `.gitkeep`) |
+| `agents-size` | `AGENTS.md` over `agents_max_lines` (150) lines |
+| `reachable` | `AGENTS.md` not linking `docs/README.md` and `ARCHITECTURE.md`; a `docs/**/*.md` not reachable from `docs/README.md` through relative links (a link to a directory means its `index.md`, else `README.md`); a file in the frozen `docs/legacy/` its `index.md` does not list, or that folder without an `index.md` |
+| `links` | a relative link (inline, image or reference definition; code spans and fenced blocks skipped; URLs and bare anchors ignored) in `AGENTS.md`, `CLAUDE.md`, `ARCHITECTURE.md` or `docs/**` that does not resolve; `docs/legacy/` is exempt, its `index.md` is checked |
+| `generated` | a declared generated doc that is missing, whose command fails, or whose content differs from the command's stdout; a file under `docs/generated/` (besides its `README.md`) no generator declares |
+
+Config: the `Config` dataclass at the top of `docs_check.py` (the project owns its copy), or
+`--config <json>` with the same snake_case keys. A generated doc is declared as
+`generators=(Generator("docs/generated/<name>.md", "<prints it>"),)` (JSON: `[{"doc", "command"}]`);
+the command runs under the shell from the root.
+
+```sh
+python3 tests/docs/docs_check.py --root <repo> [--config <json>] [--format text|json]
+```
+
+Exit 1 on any finding, in the kit's `FAIL / what / fix` shape; `fix` carries the remediation. The
+template ships its knowledge base filled for the example service, so it passes as copied.
+Selftest: `selftest/python/test_docs_check.py` (the template's knowledge base is the clean fixture;
+each failure mode plants one change in a temp copy).
+
 ## R3/CA-06 in Python form
 
 A free (module-level) `def`/`async def` is legal ONLY in `app/utils/*.py`, as `main()` in

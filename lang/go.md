@@ -508,6 +508,36 @@ Without `--config`, `<repo-root>/archcheck.json` is overlaid on `DefaultConfig()
 Exit code 1 on any FAIL/finding (matches `SKILL.md` Mode: audit report shape — FAIL/REVIEW, ranked
 S1→S4). Read-only; never writes except `--write-baseline`.
 
+## Docs check
+
+Not an architecture rule: no CA id, no baseline. Same split as `archcheck`:
+`tools/docscheck/checks/` (stdlib-only library) checks the knowledge base
+`references/project-docs.md` lays out; `tools/docscheck/main.go` is the CLI;
+`tools/docscheck/checks/docscheck_test.go` (`TestDocs`, one subtest per check) runs it inside
+`go test ./...` (`go test ./tools/docscheck/... -run TestDocs/links`).
+
+| Check | Fails on |
+|---|---|
+| `required` | a missing required file or directory (`Config.RequiredFiles`, `RequiredDirs`; an empty dir needs a `.gitkeep`) |
+| `agents-size` | `AGENTS.md` over `AgentsMaxLines` (150) lines |
+| `reachable` | `AGENTS.md` not linking `docs/README.md` and `ARCHITECTURE.md`; a `docs/**/*.md` not reachable from `docs/README.md` through relative links (a link to a directory means its `index.md`, else `README.md`); a file in the frozen `docs/legacy/` its `index.md` does not list, or that folder without an `index.md` |
+| `links` | a relative link (inline, image or reference definition; code spans and fenced blocks skipped; URLs and bare anchors ignored) in `AGENTS.md`, `CLAUDE.md`, `ARCHITECTURE.md` or `docs/**` that does not resolve; `docs/legacy/` is exempt, its `index.md` is checked |
+| `generated` | a declared generated doc that is missing, whose command fails, or whose content differs from the command's stdout; a file under `docs/generated/` (besides its `README.md`) no generator declares |
+
+Config: `DefaultConfig()` in `tools/docscheck/checks/config.go` (the project owns its copy), or
+`--config <json>` overlaid on it with snake_case keys (`required_files`, `generators`, …). A
+generated doc is declared as `Generators: []Generator{{Doc: "docs/generated/<name>.md", Command:
+"<prints it>"}}`; the command runs under `sh -c` from the root.
+
+```sh
+go run ./tools/docscheck --root <repo> [--config <json>] [--format text|json]
+```
+
+Exit 1 on any finding, in the kit's `FAIL / what / fix` shape; `fix` carries the remediation. The
+template ships its knowledge base filled for the example service, so it passes as copied.
+Selftest: `selftest/go/docs_check_test.go` (the template's knowledge base is the clean fixture;
+each failure mode plants one change in a temp copy).
+
 ## Not mechanically checkable, and why
 
 - **CA-04's "port-as-parameter-type" and DTO-mapping halves** — same as every kit: no cheap

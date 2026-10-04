@@ -2722,11 +2722,15 @@ export async function main(argv: string[]): Promise<number> {
 
 const isMain = process.argv[1] !== undefined && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 
+// exitCode, not exit(): exit() can cut off stdout still draining into a pipe. `globalThis`
+// because the `node:process` namespace import above is read-only.
 if (isMain) {
   main(process.argv.slice(2))
-    .then((code) => process.exit(code))
+    .then((code) => {
+      globalThis.process.exitCode = code;
+    })
     .catch((err) => {
       console.error(err);
-      process.exit(1);
+      globalThis.process.exitCode = 1;
     });
 }

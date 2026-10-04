@@ -2,13 +2,18 @@
 
 Rules are cited by id from `references/rules.md`. Language mechanics from `lang/<lang>.md`.
 Enforcement mechanics (ratchet baseline, registration points) from `references/enforcement-and-hooks.md`.
+Docs layout and templates from `references/project-docs.md`. "The plan" is the exec-plan folder
+`docs/exec-plans/active/<plan>/` (plan.md, STATUS.md with progress and decision log, `packets/`,
+LESSONS.md), moved to `docs/exec-plans/completed/` when step 7 is done.
 
 ## Ground rules
 
 - One commit per step (large steps: one commit per packet). Gate green at every commit: tests + linter + arch checks.
 - A rule's tripwire lands in the same commit as the rule. No rule exists "by convention" for even one commit.
+- The `CLAUDE.md` agent rules change in the same commit as what they describe: a rule, naming or placement row, ring or gate command is in that file the commit it is enforced. Written at step 0, refined every step, finalised at step 7.
 - Behaviour frozen throughout. Every deliberate deviation gets a numbered entry (D1, D2…) in the plan with where it shows.
-- No shims that outlive their step. A delegate left for one commit is deleted in the next, and the plan says which.
+- No shims that outlive their step. A delegate left for one commit is deleted in the next, and the plan says which. A transitional item that must span steps names the step that removes it and has a row in `docs/exec-plans/tech-debt-tracker.md` until that step deletes both.
+- Security defects found on the way are recorded in `docs/SECURITY.md` §Findings (route or file, missing check, evidence) and surfaced to the user — never fixed in a refactor commit; the fix is a separate, user-approved change.
 - Every rule in `rules.md` is in scope from step 2. Do not scope a rule to "the Postgres ports first" or "the reported file only" — apply it to every instance, scanning directories.
 
 ## Packet-sized delegation
@@ -17,21 +22,24 @@ Enforcement mechanics (ratchet baseline, registration points) from `references/e
 - Brief per packet: rule ids in force, exact files, the gate command (the project's gate AND the kit audit with the project's config), the tripwire to add or tighten, the characterization tests that must stay green.
 - Main session after every packet: read the diff, rerun the full gate itself (never trust the report alone), run integration tests when a constructor signature changed (CA-19), then brief the next packet.
 - The full gate includes the kit audit (`lang/<lang>.md` audit CLI, `--config` = the project's config) after EVERY packet, not only the project's own gate. A placement the project gate accepts can still fail a kit rule: chat-v2 P1's `infrastructure/write_behind/` passed the repo gate and failed CA-22 two packets later (chat-v2 `28e44cd7`).
-- Write large specs to files and pass the path; do not stream them as one giant tool payload.
+- Briefs are files in the plan folder (`packets/<id>.md`), each linking one common-rules file, and STATUS.md's ledger links each brief; pass the path, never stream a large spec as one tool payload.
 - Every packet brief carries the same common-rules file: pure refactor, no test assertion weakened, the exact gate (only the project's real gate tools — an agent told to run a formatter the repo doesn't use reformats unrelated lines), no git writes, and **"if a tripwire fires and this packet doesn't cover it, STOP and report file, test and why — never edit the check"**. chat-v2: an agent exempted every `while True` with a `break` to get a move green, and reported it as "strictly more precise".
 - Checkpoint between packets with `git add -A` (stage, don't commit): the next packet's work is then exactly the unstaged diff, and a rejected packet is `git checkout -- <files>` back to the checkpoint.
 - Verify a "pure move" mechanically, not by reading: rename similarity in `git diff -M --cached`, or an AST comparison of every moved function against `HEAD` (chat-v2's 983-line builder split: 37 identical, 7 differing only by `self.`→`run.`).
-- **Design first, code second (R13).** Every packet brief asks for a design list BEFORE any code. For each new file or class the list names: the path, the type name, its ring, and its placement row (the glob from the project's `placements` manifest / `docs/architecture.md` "Where does new code go"). A file that fits no row is written as "none fits → STOP", and the agent must not create it. The reviewer checks the list against the manifest, the naming rules AND the kit's placement rules (CA-22 allowed dirs, CA-17 trigger home), and code starts only after the list is approved. A new top-level infrastructure dir needs an RP-8 (mechanism dir) decision before code; a docstring justifying a file's location = reject. chat-v2: packets that went straight to code produced `PeriodicSweepDriver` at the infrastructure root and `RetrievalLogWriter` beside it, each with every gate green.
+- **Design first, code second (R13).** Every packet brief asks for a design list BEFORE any code. For each new file or class the list names: the path, the type name, its ring, and its placement row (the glob from the project's `placements` manifest / `ARCHITECTURE.md` "Where does new code go"). A file that fits no row is written as "none fits → STOP", and the agent must not create it. The reviewer checks the list against the manifest, the naming rules AND the kit's placement rules (CA-22 allowed dirs, CA-17 trigger home), and code starts only after the list is approved. A new top-level infrastructure dir needs an RP-8 (mechanism dir) decision before code; a docstring justifying a file's location = reject. chat-v2: packets that went straight to code produced `PeriodicSweepDriver` at the infrastructure root and `RetrievalLogWriter` beside it, each with every gate green.
 - **A firing tripwire is a STOP, never a narrowing.** The brief says: if any architecture check or placement test goes red, stop and report the file, the check and the output verbatim. Never edit, skip, exempt or widen the check or a placement row. The reviewer opens EVERY diff that touches a tripwire, the arch test config, the `placements` manifest or an exceptions/baseline file, and probes it on the original offender and the closest evasion before accepting it. Packet reports that call a narrowing "more precise" are exactly the ones to reject.
 - Give every packet whose premise is a judgement call (where a parser belongs, whether a port changes) an investigate-first step 0 with an explicit STOP condition, and re-judge the premise yourself when the report lands. The orchestrator's packet can be the wrong one (chat-v2 P7 moved a schema reader into a generic adapter; rejected, re-homed beside the schema).
 
-## Step 0 — freeze behaviour
+## Step 0 — freeze behaviour, open the plan
 
 1. List invariants from README/docstrings (error codes, "never raises", "no degraded mode", idempotency, wire payloads, ids/hashes).
 2. Add characterization tests at the wire boundary (HTTP/CLI/queue): status codes, payload bytes, persisted identity values.
 3. Record baseline numbers: test count, lint clean, eval metrics if any.
+4. Open the plan folder (`references/project-docs.md` (f)): plan.md holds the invariants, steps and numbered deviations; STATUS.md the progress ledger and decision log; LESSONS.md starts empty.
+5. Knowledge base: `git mv` every pre-existing doc — `docs/**`, loose top-level `*.md` other than `README.md`/`CHANGELOG.md`/`LICENSE`/`CONTRIBUTING.md`, an `AGENTS.md` that is a manual — unedited into ONE frozen folder, `docs/legacy/`, and write its `index.md` (file, old path, topic; project-docs.md (n)). READMEs inside the source tree stay with their code. Write the required layout with what is true today (`AGENTS.md` as the map, the target rings in `ARCHITECTURE.md`, the security model, the plan listed in `PLANS.md`) and add the docs check (`lang/<lang>.md` §Docs check) to the suite.
+6. Agent rules: write `CLAUDE.md` (`references/project-docs.md` (b)) now, with the rules known today — the target ring map, behaviour frozen, the gate (tests, linter, docs check), no git writes by packet agents, and "a firing tripwire or a file no row fits → STOP and report". Leave out sections no rule backs yet; each later step adds its own (see Ground rules). Packet agents load it every turn, so a rule missing from it is a rule they do not know.
 
-Done when: invariants list is in the plan; characterization tests green on the untouched code; baseline recorded.
+Done when: invariants list is in the plan; characterization tests green on the untouched code; baseline recorded; pre-existing docs indexed in `docs/legacy/`; `CLAUDE.md` agent rules written; docs check green.
 
 ## Step 1 — survey smells
 
@@ -125,10 +133,11 @@ Done when: no domain class has a single-feature consumer without a recorded reas
 1. Delete the baseline file and ratchet mode; every check is hard.
 2. Mutation-verify each tripwire once (re-add the original offender, see `file:line`, revert).
 3. Adopt the placement manifest (CA-23) for the final tree, if it was not adopted earlier. Write one narrow row per kind of file and list files at package roots by name. The four sub-checks must go green without a baseline entry. A file that fits no sensible row is a finding: move or rename it, do not write a row for it.
-4. Write `docs/architecture.md` (including "Where does new code go", mirroring the manifest) and the service-root agent rules file from `references/project-docs.md`, plus the one-line pointer in the repo-root `CLAUDE.md`/`AGENTS.md` when the service is nested.
+4. Finalise the knowledge base from `references/project-docs.md`: `ARCHITECTURE.md` ("Where does new code go" mirrors the manifest), the `CLAUDE.md` agent rules (the final ring map, placement, naming, collaborators and gate — nothing transitional left), a product-spec row per feature folder, `QUALITY_SCORE.md` grades; a `docs/legacy/` row whose topic a new doc now covers links its successor; the tech-debt tracker holds only what outlives the plan. Copy `templates/commands/doc-gardening.md` to `.claude/commands/`. Add the one-line pointer in the repo-root `CLAUDE.md`/`AGENTS.md` when the service is nested.
 5. Offer hook/CI/agent stop-gate install per `references/enforcement-and-hooks.md` §Install protocol.
+6. Close the plan: final STATUS and LESSONS.md, `git mv` the folder to `docs/exec-plans/completed/`, update `docs/PLANS.md`.
 
-Done when: no baseline file exists; every rule id has a green tripwire (or is recorded review-only); CA-23 adopted and green; project docs and agent rules file written.
+Done when: no baseline file exists; every rule id has a green tripwire (or is recorded review-only); CA-23 adopted and green; knowledge base finalised and the docs check green; the plan in `completed/`.
 
 ## Don't repeat chat-v2
 
@@ -154,3 +163,33 @@ Each line cost chat-v2 a re-plan or a re-review.
 - **Project gate green ≠ kit audit green.** chat-v2's own gate (import-linter + placement test) accepted `infrastructure/write_behind/`; the kit's CA-22 rejected it two packets later, after more code sat on it. → Run the kit audit with the project's config after every packet; check design lists against the kit's placement rules, not only the project manifest.
 - **Source package ignored by `.gitignore`.** `providers/build/` matched the root `.gitignore: build`; 860 tests were green while the file was absent from every checkout and the image. → Name packages after what they hold (`build_info`, not `build`); CA-24 from step 2.
 - **Negated compound flipped instead of named.** `while not (stopping and queue.empty())` read as a puzzle, and the tempting De Morgan fix only moves it. → Extract a named predicate (`while not self._drained()`); CA-25.
+
+## Process lessons
+
+From a large refactor run as parallel packets (one orchestrator, many worker agents). Each holds
+for any project; the plan's own LESSONS.md records the project-specific ones.
+
+Worktrees and commits:
+
+- **Staged-base worktrees, per-step patches.** A worker's index holds the validated base (the integration branch plus earlier steps not yet committed); the worker keeps its work unstaged and makes no git writes. The orchestrator extracts each step as a patch, stages it as the next base, combines a batch's patches in one worktree for the full suite, then replays the commits and diffs the result against the tree it tested.
+- **Cumulative snapshots when sub-steps share files.** Sub-steps that all touch the composition root (or one handler, one DTO) cannot be split per file. The worker writes a cumulative snapshot per sub-step (binary diff against the index plus its untracked files); the orchestrator rebuilds a tree per snapshot and commits the diff between consecutive trees, one commit per sub-step.
+- **Union-merge conflicts need verification.** Combining packets that edit the same fenced region auto-resolves, and duplicated lines surface only in the type-check, an inventory test or a scan for repeated added lines. Check every auto-merged file.
+- **Worktrees on persistent storage; one test database per slot.** A host crash wiped `/tmp` and every worktree in it. Parallel packets never share a test database.
+- **Generators that rewrite shared fixtures run only in the orchestrator**, at a docs commit; a worker that regenerates one conflicts with every other packet.
+
+Scope and deletion:
+
+- **Frozen behaviour, recorded findings.** Characterization tests pin current behaviour, oddities included; a red test is fixed in the source, never in the test. A security defect is recorded in `docs/SECURITY.md`, not fixed (§Ground rules).
+- **No interactor or policy without a caller.** Logic whose only callers arrive in later packets stays in legacy until then; split a hub packet into its data half and its callers' packets.
+- **Never prune a surviving legacy module.** While a caller outside the packet keeps a legacy service alive, its unused methods stay; delete only whole files with no non-test caller. A parity oracle stays on the live module while it survives.
+- **Briefs name their deletions.** A generic rule ("do not prune") never cancels a deletion the brief names. An orchestrator correction sent to running workers is checked against the briefs' named items first: one that contradicted the packet rules, and its over-correction, each cost a revert.
+- **Bridge, then fakes, for tests that mock legacy libraries.** A step may add a transitional type-only bridge so an unedited test stays green; a later step rewrites the mock onto the shared fakes and deletes the bridge once every assertion maps one to one. A test that pins the legacy mock's own subject keeps the bridge, tracked in the tech-debt tracker.
+- **Closed allow-lists are a design review.** Before adding an interactor verb or policy noun, try mapping the case onto an existing one.
+
+Guards and verification:
+
+- **Guards follow code into the new rings: extend, never narrow.** When a call site moves from a legacy helper to a port, extend the guard to the port call and count it toward the guard's floor; lowering the floor narrows the guard.
+- **Verify worker claims before relaying them**, against STATUS and the evidence (the diff, a test run, a core dump). Brief a suspected cause as a hypothesis and ask for the evidence that would falsify it.
+- **Triage host instability before chasing teardown leaks.** A test-runner worker dying with SIGSEGV/SIGILL across runtime versions and kernels, while unrelated processes crash on the same host, is the host. After every full run, diff the executed test files against the test inventory and rerun the missing ones alone: a summary like "N passed (N+1)" hides an unrun file.
+- **Check that a runtime pin took effect** (`<runtime> --version` in the worker's shell): a version-manager shim behind the system binary on `PATH` is silently ignored.
+- **Briefs are agent-agnostic.** When one worker type is unavailable, another runs the same brief, gates and worktree rules.

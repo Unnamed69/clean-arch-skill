@@ -405,6 +405,22 @@ describe("CLI contract", () => {
     expect(body.header.startsWith("unlayered: smell scan")).toBe(true);
     expect(body.findings.length).toBeGreaterThan(0);
   });
+
+  it("a report larger than a pipe buffer arrives whole (exitCode, not exit())", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cli-large-report-"));
+    fs.cpSync(path.join(FIXTURES, "ca06_free_function"), root, { recursive: true });
+    const freeFunctions = Array.from(
+      { length: 1500 },
+      (_, i) => `export function freeHelper${i}(x: number): number {\n  return x;\n}\n`,
+    );
+    fs.writeFileSync(path.join(root, "src", "use-cases", "bad.ts"), freeFunctions.join(""));
+    const result = runCli("--root", root, "--format", "json");
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stdout.length).toBeGreaterThan(128 * 1024);
+    const findings = JSON.parse(result.stdout) as Finding[];
+    expect(findings.length).toBe(1500);
+    expect(new Set(findings.map((f) => f.ruleId))).toEqual(new Set(["CA-06"]));
+  });
 });
 
 // ---- zod is allowed in every ring (thirdpartyAllowEverywhere, RP-2 global, mirrors the Python

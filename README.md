@@ -6,12 +6,19 @@ Python, TypeScript and Go.
 
 | Mode | Use it when | What you get |
 |---|---|---|
-| `init` | starting a new project or service | a small layered template (domain → use cases + ports → interfaces / infrastructure → composition root), arch tests green from the first commit, `docs/architecture.md`, and an `AGENTS.md` / `CLAUDE.md` section |
-| `refactor` | turning a vibe-coded repo into that shape | a step-by-step playbook: freeze behaviour first, a shrink-only list of existing violations so tests stay green on day 1, one commit per step |
-| `audit` | checking any repo, layered or not | findings as `FAIL` / `REVIEW`, each with rule id, `file:line` and a suggested fix; repos with no layers get a smell scan instead |
+| `init` | starting a new project or service | a small layered template (domain → use cases + ports → interfaces / infrastructure → composition root) and its knowledge base (`AGENTS.md` map, `CLAUDE.md` rules, `ARCHITECTURE.md`, `docs/`), arch tests and docs check green from the first commit |
+| `refactor` | turning a vibe-coded repo into that shape | a step-by-step playbook: freeze behaviour first, a shrink-only list of existing violations so tests stay green on day 1, one commit per step; the plan lives in `docs/exec-plans/`, pre-existing docs are frozen in `docs/legacy/` |
+| `audit` | checking any repo, layered or not | findings as `FAIL` / `REVIEW`, each with rule id, `file:line` and a suggested fix; repos with no layers get a smell scan instead; the docs check reports knowledge-base gaps |
 
 The 25 rules (`CA-01`…`CA-25`) are in `references/rules.md`. Each comes from a real incident in the
 refactor that produced this skill.
+
+The knowledge base follows the harness layout: `AGENTS.md` is a short map (≤150 lines), `docs/` is the
+system of record (design docs, exec plans with progress and decision logs, a tech-debt tracker,
+product specs, quality, reliability and security docs), and a **docs check** in the test suite fails
+on a missing required file, an orphan doc, a broken relative link, an oversized `AGENTS.md` or a
+stale generated doc. Templates: `references/project-docs.md`. A doc-gardening prompt
+(`templates/commands/doc-gardening.md`) finds docs that drifted from the code.
 
 ---
 
@@ -154,12 +161,20 @@ node    $S/templates/typescript/tests/architecture/arch-checks.ts --root path/to
 - Exit code 1 means at least one `FAIL`.
 - After `init`, the same checks run inside the project's normal test suite.
 
+The docs check runs the same way (no CA id; `--config` overrides its layout or declares generated docs):
+
+```sh
+python3 $S/templates/python/tests/docs/docs_check.py --root path/to/repo
+node    $S/templates/typescript/tests/docs/docs-check.ts --root path/to/repo
+(cd $S/templates/go && go run ./tools/docscheck --root /abs/path/to/repo)
+```
+
 ### Hooks and CI
 
 Checks run in the test suite by default. A pre-commit hook, a CI job or an agent stop-gate (a Claude
 Code `Stop`/`SubagentStop` hook that won't let the agent finish while the checks are red) is **opt-in**:
 the skill shows a warning first (what gets installed, what it runs, how long it takes, how to bypass
-or uninstall), asks you, and records the decision in `docs/architecture.md`.
+or uninstall), asks you, and records the decision in `ARCHITECTURE.md`.
 
 Adding a component inside an existing layer needs **no** config change, as long as an existing placement row fits it (and, for a use case, its verb or role noun is already on the row's closed allow-list: interactors verb-first in `use_cases/<feature>/`, pure policies by role noun in `use_cases/<feature>/policies/`). Only eight things require a
 config edit (a new layer, a new allowed library, a documented exception, a new kind of file, a new mechanism dir, and so on). They are
@@ -200,10 +215,11 @@ SKILL.md                     entry point: the three modes and their steps
 references/rules.md          the rules CA-01…CA-25 (the only place each rule is defined)
 references/refactor-playbook.md
 references/enforcement-and-hooks.md   registration points RP-1…RP-8, hook + agent stop-gate install protocol
-references/project-docs.md   templates the skill writes into a project
-lang/{python,typescript,go}.md        per language: folders, idioms, checks, commands
-templates/{python,typescript,go}/     what `init` copies (each includes its checks module)
+references/project-docs.md   the knowledge-base layout and the templates the skill writes into a project
+lang/{python,typescript,go}.md        per language: folders, idioms, checks, docs check, commands
+templates/{python,typescript,go}/     what `init` copies: code, arch checks, docs check, example knowledge base
 templates/hooks/             language-agnostic agent stop-gate script + settings.json snippet
+templates/commands/          doc-gardening prompt (a Claude Code slash command, or a prompt for any agent)
 selftest/{python,typescript,go}/      the skill's own tests; never copied into projects
 install.sh                   links the clone into each agent's skills folder
 ```

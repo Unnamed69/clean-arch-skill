@@ -1,16 +1,174 @@
 # Project doc templates
 
-Written INTO the target project by `init` (step 4) and `refactor` (step 7). Fill every `<…>`;
-delete rows that do not apply. Rule text stays in this skill's `references/rules.md` — the project
-doc carries ids + one line each, so it cannot drift from the rulebook.
+The repository knowledge base `init` (step 5) and `refactor` (steps 0 and 7) write INTO the target
+project: `AGENTS.md` is a short map, `docs/` is the system of record, and the docs check
+(`lang/<lang>.md` §Docs check) keeps it complete, linked and fresh. Each language template ships the
+layout filled for its example service; rewrite every file for the project from the templates below.
+Fill every `<…>`; delete rows that do not apply. Rule text stays in this skill's
+`references/rules.md` — project docs carry ids + one line each, so they cannot drift from the rulebook.
 
-## (a) `docs/architecture.md`
+## Layout
+
+```
+AGENTS.md                      (a) map, ≤150 lines (aim ~100): what, how to work, where next, the gate
+CLAUDE.md                      (b) mandatory agent rules, ≤40 lines; imports AGENTS.md
+ARCHITECTURE.md                (c) rings, "Where does new code go", rules in force, registration points
+docs/
+├── README.md                  (d) index: every top-level doc and folder, one line each
+├── design-docs/
+│   ├── index.md               (e) catalogue: doc, decision, status, last verified
+│   ├── core-beliefs.md        (e) agent-first operating principles
+│   └── <decision>.md          (e) one per durable design decision
+├── exec-plans/
+│   ├── active/<plan>/         (f) plan.md, STATUS.md, LESSONS.md, packets/
+│   ├── completed/<plan>/      (f) finished plans, moved (git mv), never deleted
+│   └── tech-debt-tracker.md   (g) known debt + transitional items, one row each
+├── generated/README.md        (h) generated docs + how to regenerate (freshness-checked)
+├── product-specs/index.md     (i) features: what, where in the code, entry points
+├── references/index.md        (j) external reference material for agents
+├── legacy/index.md            (n) refactor only: the pre-existing docs, frozen
+├── PLANS.md                   (f) how plans work; active and completed plans
+├── QUALITY_SCORE.md           (k) grade per area + tracked gaps
+├── RELIABILITY.md             (l) runtime invariants and what enforces each
+└── SECURITY.md                (m) security model + findings
+```
+
+An empty `active/` or `completed/` holds a `.gitkeep`. Nested service (monorepo): every file above
+sits at the SERVICE root, and the repo root gets ONE line in its `CLAUDE.md`/`AGENTS.md`:
+`Working in <service>/: read and follow <service>/CLAUDE.md (architecture rules, mandatory).`
+
+## Rules (every file)
+
+- **One fact, one home.** Each fact lives in one doc; every other doc links to it. A table that mirrors config (placement manifest, registration points, exceptions) says so and changes in the same commit as the config.
+- **Progressive disclosure.** `AGENTS.md` → `docs/README.md` → folder index → doc. A new doc is linked from its folder index in the same change; the docs check fails an orphan.
+- **Pointers are relative markdown links** (`[PLANS.md](docs/PLANS.md)`), so the docs check resolves them; a path in backticks is not checked.
+- **Docs change with the code they describe**, in the same commit; doc-gardening (§Doc-gardening) catches what slipped.
+- **Moves keep history** (`git mv`). Text leaving `AGENTS.md` lands in a named doc; nothing is lost.
+- **Existing files.** An existing `CLAUDE.md` gets the rules appended as a section; keep what is there. An existing `AGENTS.md` manual moves into the docs that own its content (refactor: into `docs/legacy/`), and `AGENTS.md` becomes the map. A `docs/architecture.md` written by an earlier version of this skill becomes `ARCHITECTURE.md` (`git mv`); its transitional items move to the tech-debt tracker.
+
+## (a) `AGENTS.md` — the map
+
+```markdown
+# <service> — agent map
+
+<One paragraph: what the service does, for whom, how it runs (runtime, deploy target).>
+
+Mandatory rules: [CLAUDE.md](CLAUDE.md), read before any change. Rings and where new code goes:
+[ARCHITECTURE.md](ARCHITECTURE.md). Everything else: [docs/README.md](docs/README.md).
+
+## How to work
+
+1. Before creating a file, find its row in [ARCHITECTURE.md](ARCHITECTURE.md) "Where does new code go"; no row fits → stop and ask.
+2. Work spanning more than one commit gets an exec plan: [docs/PLANS.md](docs/PLANS.md).
+3. Behaviour changes are explicit: in the plan or the commit message, never hidden in a refactor.
+4. A fact changes → its doc changes in the same commit. One fact, one home: link, don't copy.
+5. Finish only with the gate green.
+
+## Commands
+
+| What | Command |
+|---|---|
+| Install | `<install>` |
+| The gate (everything) | `<test command>` |
+| Architecture only | `<arch test command>` |
+| Docs check | `<docs check command>` |
+| Run locally | `<run command>` |
+
+## Repo map
+
+| Path | Holds |
+|---|---|
+| `<src>/` | the rings ([ARCHITECTURE.md](ARCHITECTURE.md)) |
+| `<arch test dir>/` | architecture checks |
+| `<docs check dir>/` | docs check |
+| `<other test dirs>/` | <unit / functional suites> |
+| `docs/` | the system of record ([docs/README.md](docs/README.md)) |
+
+## Where to look next
+
+| Question | Doc |
+|---|---|
+| Why is it built this way? | [docs/design-docs/index.md](docs/design-docs/index.md) |
+| What is in flight? | [docs/PLANS.md](docs/PLANS.md) |
+| What debt is known? | [docs/exec-plans/tech-debt-tracker.md](docs/exec-plans/tech-debt-tracker.md) |
+| What does feature X do? | [docs/product-specs/index.md](docs/product-specs/index.md) |
+| What must stay true at runtime? | [docs/RELIABILITY.md](docs/RELIABILITY.md) |
+| Security model and findings | [docs/SECURITY.md](docs/SECURITY.md) |
+| How good is area X? | [docs/QUALITY_SCORE.md](docs/QUALITY_SCORE.md) |
+| Library / API notes | [docs/references/index.md](docs/references/index.md) |
+
+## Doc-gardening
+
+<Cadence, e.g. every two weeks and before a release>: run `/doc-gardening` (`.claude/commands/doc-gardening.md`); it fixes drifted docs only and reports.
+```
+
+Only what every task needs; detail goes to the doc that owns it. ≤150 lines (aim ~100): the docs
+check caps it, and it must link `docs/README.md` and `ARCHITECTURE.md`.
+
+## (b) `CLAUDE.md` — agent rules (mandatory, ≤40 lines)
+
+Why: R13. chat-v2's placement rules lived in the README, and nothing made an agent read them, so
+misplaced files kept landing with every gate green. Agents load `CLAUDE.md`/`AGENTS.md` without
+being asked. `CLAUDE.md` holds the mandatory rules; its last line `@AGENTS.md` makes Claude Code
+import the map into every turn. Agents that read only `AGENTS.md` reach the rules through its first
+link. If `CLAUDE.md` exists, append this as a section and do not rewrite what is there.
+A refactor writes it at step 0 with the rules known then, refines it in the commit that enforces
+each new rule, and finalises it at step 7 (`references/refactor-playbook.md`).
+
+```markdown
+# <service> — agent rules (mandatory)
+
+<Language> service, Clean-Architecture rings. Source of truth: [ARCHITECTURE.md](ARCHITECTURE.md) (rings, "Where does new code go", registration points); map: [AGENTS.md](AGENTS.md). Rule ids `CA-xx` come from the `clean-arch` skill. <Bug shapes: [<lessons file>](<lessons file>).>
+
+## Ring map (imports point inward only)
+- `<src>/utils/` (0, stdlib) → `<src>/domain/` (1) → `<src>/use_cases/` (2: `<feature>/` interactors, `<feature>/policies/` pure policies, `ports/`, `dto/`, `config`, `errors`)
+- `<src>/interfaces/` (3: `http/`, `scheduling/` — entry points that call use cases)
+- `<src>/infrastructure/` (sibling of interfaces; neither imports the other): `providers/`, `repositories/`, <generated dir>, <mechanism dirs>, settings — nothing else at its root
+- `<src>/bootstrap/` (composition root) → `<entry file>`
+
+## Placement
+- Before creating any file, class or module: find its row in ARCHITECTURE.md "Where does new code go" and state the row in your plan/report.
+- No row fits → STOP and ask the user. Never park a file at a package root, never add an exemption, never widen a check, contract or placement row.
+- A new kind of file needs a new ARCHITECTURE.md row AND a new `placements` row in `<arch test file>`, in the same change.
+- A docstring/comment explaining why a file lives where it does is itself a finding — stop and report it.
+- An adapter needing another store's capability → a narrow interface owned by the consumer, satisfied structurally by the concrete repository, wired in `<wiring module>` — never an import of it; a repository never imports a sibling repository.
+- <Mechanism dirs (`<mechanism dirs>`): stdlib-only, composed by repositories only; a provider never imports one.>
+
+## Naming
+- Handlers `*Handler`; triggers `*Timer` / `*Consumer` in `<src>/interfaces/scheduling/` (never `*Driver` / `*Scheduler`).
+- Providers `*Provider` in `providers/<tech>/`; repositories `<Tech><Thing>Repository` in `repositories/<tech>/`.
+- Interactors in `<src>/use_cases/<feature>/`, named verb-first (`CreateGreeting`); pure policies in `<src>/use_cases/<feature>/policies/`, named for their role noun (`GreetingRenderer`). Never a `*Policy`/`*Service` catch-all.
+- The interactor verbs and policy role nouns are closed allow-lists in `<arch test file>`. A new verb or noun is added there deliberately, in review — never widened to `\w+`.
+- Ports name the abstraction, never the technology. File name = the main type's name in the language's file-name case.
+
+## Collaborators
+- Collaborators arrive through constructors; `wire()` builds the graph and opens nothing. Settings and SDK imports only in `providers/`. Handlers take use cases, never ports.
+
+## Gate
+`<arch test command>` and `<docs check command>` (both part of `<test command>`).
+- <Enforced by the Stop/SubagentStop hook (`scripts/arch-gate.sh`): you cannot finish while it is red.>
+- A tripwire fails → STOP and report it verbatim. Never narrow, skip or exempt it, and never edit the check to make your change pass.
+- <Audit: `<audit command>` (expect: <N/A list>, e.g. `N/A CA-18`, `N/A CA-23` when the manifest lives in a project test).>
+- Comments terse: what + params + load-bearing contract; no plan/revision/refactor-history citations.
+- No `not (...)` over an `and`/`or` (TS/Go: `!(...)` over `&&`/`||`): extract a named predicate (`while not self._drained()` / `while (!this.drained())`). Never De Morgan it into `not a or not b` / `!a || !b`. Simple inline mixes (`n < max and not stopping`) are fine.
+
+@AGENTS.md
+```
+
+Before writing it, fill every `<…>`. Delete the hook line if the stop-gate was not installed, the
+audit line if the project runs the kit checks as its own arch test, the mechanism line if it has no
+mechanism dir, and drop rings the project does not have. An adopter that enforces its placement
+manifest in its own test sees `N/A CA-23` from the audit; expected — list it in the audit line.
+Keep the file to 40 lines or fewer: it is loaded into every agent turn.
+
+## (c) `ARCHITECTURE.md`
 
 ```markdown
 # Architecture
 
 Clean Architecture with constructor DI. Dependencies point inward; checks are mechanical and run
-in the normal test suite.
+in the normal test suite. Features: [docs/product-specs/index.md](docs/product-specs/index.md).
+Transitional items and debt: [docs/exec-plans/tech-debt-tracker.md](docs/exec-plans/tech-debt-tracker.md).
 
 ## Rings
 
@@ -82,6 +240,7 @@ Full text, incidents and exemptions: the `clean-arch` skill, `references/rules.m
 - Everything: `<test command>`
 - Architecture only: `<arch test command>`
 - Import contracts: `<import contract command>`
+- Docs check: `<docs check command>`
 
 ## Registration points (this project)
 
@@ -111,58 +270,285 @@ A new component inside an existing ring needs no config. Only these edits touch 
 | <YYYY-MM-DD> | <choice> | <files> | <command> |
 ```
 
-## (b) Agent rules file — `CLAUDE.md` / `AGENTS.md` at the SERVICE root (≤40 lines)
-
-Why: R13. chat-v2's placement rules lived in the README, and nothing made an agent read them, so
-misplaced files kept landing with every gate green. Agents load `CLAUDE.md`/`AGENTS.md` without
-being asked. Write the file the agent reads (`CLAUDE.md` for Claude Code, `AGENTS.md` for the
-others; when both are used, make one a one-line pointer to the other). If the file exists, append
-this as a section and do not rewrite what is there.
-
-When the service is nested (monorepo), also add ONE line to the repo-root `CLAUDE.md`/`AGENTS.md`:
-`Working in <service>/: read and follow <service>/CLAUDE.md (architecture rules, mandatory).`
+## (d) `docs/README.md` — the index
 
 ```markdown
-# <service> — agent rules (mandatory)
+# Knowledge base
 
-<Language> service, Clean-Architecture rings. Source of truth: `docs/architecture.md` (rings, "Where does new code go", registration points). Rule ids `CA-xx` come from the `clean-arch` skill. <Bug shapes: `<lessons file>`.>
+The system of record for <service>. Entry: [AGENTS.md](../AGENTS.md). Navigate index → folder index
+→ doc. The docs check (part of the gate) fails a missing required file, an orphan doc, a broken
+relative link, an `AGENTS.md` over 150 lines and a stale generated doc.
 
-## Ring map (imports point inward only)
-- `<src>/utils/` (0, stdlib) → `<src>/domain/` (1) → `<src>/use_cases/` (2: `<feature>/` interactors, `<feature>/policies/` pure policies, `ports/`, `dto/`, `config`, `errors`)
-- `<src>/interfaces/` (3: `http/`, `scheduling/` — entry points that call use cases)
-- `<src>/infrastructure/` (sibling of interfaces; neither imports the other): `providers/`, `repositories/`, <generated dir>, <mechanism dirs>, settings — nothing else at its root
-- `<src>/bootstrap/` (composition root) → `<entry file>`
+| Doc / folder | Holds |
+|---|---|
+| [ARCHITECTURE.md](../ARCHITECTURE.md) | rings, where new code goes, rules in force, registration points |
+| [design-docs/](design-docs/index.md) | durable design decisions; [core beliefs](design-docs/core-beliefs.md) |
+| [PLANS.md](PLANS.md) | how exec plans work; active and completed plans |
+| [exec-plans/tech-debt-tracker.md](exec-plans/tech-debt-tracker.md) | known debt and transitional items |
+| [product-specs/](product-specs/index.md) | features: what they do, where they live |
+| [references/](references/index.md) | external reference material |
+| [generated/](generated/README.md) | generated docs and how to regenerate them |
+| [QUALITY_SCORE.md](QUALITY_SCORE.md) | grade per area, tracked gaps |
+| [RELIABILITY.md](RELIABILITY.md) | runtime invariants |
+| [SECURITY.md](SECURITY.md) | security model and findings |
+| <[legacy/](legacy/index.md)> | <pre-refactor docs, frozen> |
 
-## Placement
-- Before creating any file, class or module: find its row in `docs/architecture.md` "Where does new code go" and state the row in your plan/report.
-- No row fits → STOP and ask the user. Never park a file at a package root, never add an exemption, never widen a check, contract or placement row.
-- A new kind of file needs a new docs row AND a new `placements` row in `<arch test file>`, in the same change.
-- A docstring/comment explaining why a file lives where it does is itself a finding — stop and report it.
-- An adapter needing another store's capability → a narrow interface owned by the consumer, satisfied structurally by the concrete repository, wired in `<wiring module>` — never an import of it; a repository never imports a sibling repository.
-- <Mechanism dirs (`<mechanism dirs>`): stdlib-only, composed by repositories only; a provider never imports one.>
-
-## Naming
-- Handlers `*Handler`; triggers `*Timer` / `*Consumer` in `<src>/interfaces/scheduling/` (never `*Driver` / `*Scheduler`).
-- Providers `*Provider` in `providers/<tech>/`; repositories `<Tech><Thing>Repository` in `repositories/<tech>/`.
-- Interactors in `<src>/use_cases/<feature>/`, named verb-first (`CreateGreeting`); pure policies in `<src>/use_cases/<feature>/policies/`, named for their role noun (`GreetingRenderer`). Never a `*Policy`/`*Service` catch-all.
-- The interactor verbs and policy role nouns are closed allow-lists in `<arch test file>`. A new verb or noun is added there deliberately, in review — never widened to `\w+`.
-- Ports name the abstraction, never the technology.
-- File name = the main type's name in the language's file-name case.
-
-## Collaborators
-- Collaborators arrive through constructors; `wire()` builds the graph and opens nothing. Settings and SDK imports only in `providers/`. Handlers take use cases, never ports.
-
-## Gate
-`<arch test command>` (also part of `<test command>`).
-- <Enforced by the Stop/SubagentStop hook (`scripts/arch-gate.sh`): you cannot finish while it is red.>
-- A tripwire fails → STOP and report it verbatim. Never narrow, skip or exempt it, and never edit the check to make your change pass.
-- <Audit: `<audit command>` (expect: <N/A list>, e.g. `N/A CA-18`, `N/A CA-23` when the manifest lives in a project test).>
-- Comments terse: what + params + load-bearing contract; no plan/revision/refactor-history citations.
-- No `not (...)` over an `and`/`or` (TS/Go: `!(...)` over `&&`/`||`): extract a named predicate (`while not self._drained()` / `while (!this.drained())`). Never De Morgan it into `not a or not b` / `!a || !b`. Simple inline mixes (`n < max and not stopping`) are fine.
+A new doc or folder gets a line here or in its folder index, in the same change.
 ```
 
-Before writing it, fill every `<…>`. Delete the hook line if the stop-gate was not installed, the
-audit line if the project runs the kit checks as its own arch test, the mechanism line if it has no
-mechanism dir, and drop rings the project does not have. An adopter that enforces its placement
-manifest in its own test sees `N/A CA-23` from the audit; expected — list it in the audit line. Keep the file to 40 lines or fewer: it is loaded into every
-agent turn.
+## (e) `docs/design-docs/` — `index.md`, `core-beliefs.md`, one doc per decision
+
+```markdown
+# Design docs
+
+One doc per durable design decision. Status: current · superseded (link the successor; keep the
+old doc) · draft. Last verified: the date someone checked the doc against the code (doc-gardening
+updates it).
+
+| Doc | Decision (one line) | Status | Last verified |
+|---|---|---|---|
+| [core-beliefs.md](core-beliefs.md) | agent-first operating principles | current | <YYYY-MM-DD> |
+| <[<decision>.md](<decision>.md)> | <…> | <…> | <…> |
+
+Shape of a design doc: Status + last verified · Context (the forces when decided) · Decision
+(stated so it can be checked) · Consequences (cost, what it rules out, which check enforces it) ·
+Links (code paths, the ARCHITECTURE.md row, the plan that introduced it).
+```
+
+```markdown
+# Core beliefs
+
+Agent-first operating principles for <service>. One line each plus why. Changing one is a design
+decision: record it in [index.md](index.md).
+
+1. **The repository is the system of record.** What is not in the repo does not exist for an agent: decisions, plans and findings land in `docs/`, not in chat or tickets.
+2. **A map, not a manual.** [AGENTS.md](../../AGENTS.md) points; the docs hold the detail; an agent reads what its task needs.
+3. **Mechanical over conventional.** A rule that matters has a check; a firing check is a stop, never a narrowing.
+4. **Behaviour changes are explicit.** A refactor freezes behaviour; a deviation is numbered in its plan.
+5. **One fact, one home.** Link, don't copy.
+6. **Plans are versioned artifacts** with progress and a decision log ([PLANS.md](../PLANS.md)).
+7. **Verify, then relay.** A report (an agent's or a person's) is checked against the evidence before it drives a decision.
+8. <project-specific belief.>
+```
+
+## (f) `docs/PLANS.md` and an exec-plan folder
+
+```markdown
+# Plans
+
+How multi-step work is planned, tracked and closed. A plan is a versioned folder, not a chat thread.
+
+## Lifecycle
+
+1. Work spanning more than one commit or session gets `exec-plans/active/<plan>/` (kebab-case slug), listed under Active.
+2. Every step updates the plan's `STATUS.md` (progress + decision log) in the step's own commit.
+3. Done: `git mv exec-plans/active/<plan> exec-plans/completed/<plan>`, move its row to Completed, and index what remains (debt, transitional items) in [tech-debt-tracker.md](exec-plans/tech-debt-tracker.md) — links into the plan, not copies.
+
+## Plan folder
+
+| File | Holds |
+|---|---|
+| `plan.md` | goal, scope, non-goals, invariants, steps with done-when, numbered deviations (D1, D2…), risks; links STATUS.md and LESSONS.md |
+| `STATUS.md` | current gate, progress ledger (step/packet → state → commit, each brief linked), decision log, open items |
+| `packets/<id>.md` | one brief per delegated packet, plus the common-rules file every brief links |
+| `LESSONS.md` | process lessons, updated at each milestone |
+
+## Active
+
+| Plan | Goal | Started | Status |
+|---|---|---|---|
+| <[<plan>](exec-plans/active/<plan>/plan.md)> | <…> | <YYYY-MM-DD> | <step n of m> |
+
+## Completed
+
+| Plan | Goal | Completed |
+|---|---|---|
+```
+
+Inside the plan folder (relative links survive the move to `completed/`: same depth):
+
+```markdown
+# <Plan title>
+
+Goal: <one sentence>. Progress and decisions: [STATUS.md](STATUS.md). Lessons: [LESSONS.md](LESSONS.md).
+
+## Scope and non-goals
+## Invariants            (refactor: the step-0 list, each with the characterization test that pins it)
+## Steps                 (each with done-when; packets per step)
+## Deviations            (D1, D2…: what changes, where it shows, who approved)
+## Risks
+```
+
+```markdown
+# <Plan title> — status
+
+Plan: [plan.md](plan.md).
+
+## Current gate
+## Progress
+| Step / packet | Brief | State | Commit |
+|---|---|---|---|
+| <id> | [<id>](packets/<id>.md) | <merged / in review / blocked> | `<sha>` |
+## Decision log
+| Date | Decision | Why | Where it shows |
+|---|---|---|---|
+## Open items
+<blocked work; questions for the user. Security findings go to [SECURITY.md](../../../SECURITY.md); transitional items are indexed in [tech-debt-tracker.md](../../tech-debt-tracker.md).>
+```
+
+```markdown
+# <Plan title> — lessons
+
+What we would do the same way again, and what went wrong and why. Updated at each milestone.
+Lessons that hold beyond this plan also go to [core-beliefs.md](../../../design-docs/core-beliefs.md).
+
+## <Area>
+- **<Lesson.>** <What happened; what we do now.>
+```
+
+## (g) `docs/exec-plans/tech-debt-tracker.md`
+
+```markdown
+# Tech-debt tracker
+
+Index of known debt and transitional items. One row per item; the detail lives where it was decided
+(a plan section, a design doc) and is linked, not copied. Delete the row in the commit that removes
+the item.
+
+| Id | Item | Code | Removed by (step / trigger) | Owner | Detail |
+|---|---|---|---|---|---|
+| TD-<n> | <what is temporary or wrong> | `<path>` | <plan step, or "when <condition>"> | <name> | <[<doc>](<link>)> |
+```
+
+## (h) `docs/generated/README.md`
+
+```markdown
+# Generated docs
+
+Machine-generated: never edit by hand. Each file here is declared in the docs check's `generators`
+(the doc + a command that prints it); the docs check fails a stale or undeclared file.
+
+| Doc | Generated from | Regenerate |
+|---|---|---|
+| <[<name>.md](<name>.md)> | <source> | `<command> > docs/generated/<name>.md` |
+```
+
+## (i) `docs/product-specs/index.md`
+
+```markdown
+# Product specs
+
+What the service does, feature by feature. One row per feature (a `<src>/use_cases/<feature>/`
+folder); a spec doc only when the row is not enough.
+
+| Feature | What it does (one line) | Code | Entry points | Spec |
+|---|---|---|---|---|
+| <feature> | <…> | `<src>/use_cases/<feature>/` | <routes / triggers / consumers> | <[<feature>.md](<feature>.md)> |
+
+Shape of a spec doc: purpose, actors, flows (happy + failure), invariants, entry points, data owned,
+open questions.
+```
+
+## (j) `docs/references/index.md`
+
+```markdown
+# References
+
+External reference material for agents: library and API docs pinned to the versions this repo uses
+(llms.txt-style excerpts), so an agent reads them here instead of guessing. One file per source.
+
+| Reference | Source (URL, version) | Why we need it | Fetched |
+|---|---|---|---|
+| <[<library>-llms.txt](<library>-llms.txt)> | <url @ version> | <…> | <YYYY-MM-DD> |
+```
+
+## (k) `docs/QUALITY_SCORE.md`
+
+```markdown
+# Quality score
+
+Grade per area (feature or ring) and the gaps being tracked. Updated at the end of each plan and by
+doc-gardening. **A** tested + tripwired + documented · **B** tested; docs or tripwires lag ·
+**C** thin tests · **D** known broken.
+
+| Area | Grade | Tests | Tripwires | Docs | Gaps | Reviewed |
+|---|---|---|---|---|---|---|
+| <feature or ring> | <A–D> | <unit / functional / none> | <arch checks, guards> | <spec?> | <tracker / plan link> | <YYYY-MM-DD> |
+```
+
+## (l) `docs/RELIABILITY.md`
+
+```markdown
+# Reliability
+
+Runtime and operational invariants: what must stay true in production, and what enforces each. An
+invariant with no enforcement is a gap in [QUALITY_SCORE.md](QUALITY_SCORE.md).
+
+## Runtimes
+
+| Entry point | Runs as | Lifecycle |
+|---|---|---|
+| `<entry file>` | <process / function / worker> | `wire()` builds, `Container` start opens, close reverses (CA-15) |
+
+## Invariants
+
+| Invariant | Why | Enforced by |
+|---|---|---|
+| Boot is two-phase: wiring opens nothing; start opens in order; close reverses | a half-built graph leaks connections | CA-15, CA-14 |
+| Fail loud at boot; no degraded mode | a missing dependency must not surface in production | CA-10 |
+| <Every outbound call has a timeout> | <…> | <test / review> |
+| <Every I/O is awaited; no fire-and-forget> | <…> | <…> |
+| <Queue jobs are idempotent> | <…> | <…> |
+
+## Failure modes
+
+| Failure | Effect | Detection | Response |
+|---|---|---|---|
+```
+
+## (m) `docs/SECURITY.md`
+
+```markdown
+# Security
+
+## Model
+
+- Trust boundaries: <who calls the service; what is authenticated where>.
+- AuthN / AuthZ: <mechanism; where it is enforced; the permission model>.
+- Secrets: <source>; read only in providers/bootstrap (CA-08).
+- Sensitive data: <what is held, where, retention>.
+
+## Findings
+
+Known defects, carried over or found later. A refactor freezes behaviour, so it RECORDS a finding
+here (route or file, the missing check, the evidence) and never fixes it in a refactor commit; the
+fix is a separate, user-approved change that updates the row.
+
+| Id | Found (date, by) | Where | Missing check / defect | Evidence | Severity | Status |
+|---|---|---|---|---|---|---|
+| SEC-<n> | <YYYY-MM-DD, plan / packet> | <route or path> | <…> | <file:line, test> | <high / med / low> | <open / fixed in `<sha>` / accepted by <name>> |
+```
+
+## (n) `docs/legacy/index.md` (refactor only)
+
+```markdown
+# Legacy docs (frozen)
+
+Docs that predate the <plan> refactor ([PLANS.md](../PLANS.md)), moved here unedited (`git mv`,
+history kept). Frozen: not maintained, possibly wrong; the code and the docs outside this folder
+win. Exempt from the docs check's link check; this index is checked and lists every file here.
+A superseded row links its successor; the folder goes when every row is superseded (tracked in
+[tech-debt-tracker.md](../exec-plans/tech-debt-tracker.md)).
+
+| Doc | Was at | Topic | Superseded by |
+|---|---|---|---|
+| [<NAME>.md](<NAME>.md) | `<old path>` | <one line> | <[<doc>](<link>) / —> |
+```
+
+## Doc-gardening
+
+A periodic, manual pass that finds docs which no longer match the code, fixes the docs only, and
+reports what it changed and what it could not fix. Prompt: this skill's
+`templates/commands/doc-gardening.md`; copy it to `.claude/commands/doc-gardening.md` (Claude Code:
+`/doc-gardening [scope]`; other agents run the same file as a prompt) and fill its `<docs check
+command>`. The cadence lives in `AGENTS.md`.

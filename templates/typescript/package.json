@@ -8,6 +8,7 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "arch": "node tests/architecture/arch-checks.ts --root .",
+    "docs": "node tests/docs/docs-check.ts --root .",
     "lint": "echo 'no linter configured — see lang/typescript.md for an eslint suggestion' "
   },
   "dependencies": {
