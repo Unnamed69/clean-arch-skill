@@ -39,6 +39,11 @@ class Server:
         self._uvicorn_server_factory = uvicorn_server_factory
 
     def build_app(self, container: Container) -> FastAPI:
+        """
+        Example:
+            >>> server.build_app(container)  # doctest: +SKIP
+            <fastapi.applications.FastAPI object at 0x...>
+        """
         app = FastAPI(
             title="clean-arch-template", version="0.1.0", lifespan=partial(self._lifespan, container)
         )
@@ -48,6 +53,11 @@ class Server:
 
     @asynccontextmanager
     async def _lifespan(self, container: Container, app: FastAPI) -> AsyncIterator[None]:
+        """
+        Example:
+            >>> server._lifespan(container, app)  # doctest: +SKIP
+            <contextlib._AsyncGeneratorContextManager object at 0x...>
+        """
         try:
             yield
         finally:
@@ -56,12 +66,20 @@ class Server:
             await container.aclose()
 
     def _configure_logging(self) -> None:
+        """
+        Example:
+            >>> server._configure_logging()  # doctest: +SKIP
+        """
         logging.basicConfig(
             level=getattr(logging, self._settings.log_level.upper(), logging.INFO),
             format="%(asctime)s %(levelname)s %(name)s %(message)s",
         )
 
     async def serve(self) -> None:
+        """
+        Example:
+            >>> await server.serve()  # doctest: +SKIP
+        """
         self._configure_logging()
         container = self._builder.wire()
         try:
@@ -74,4 +92,8 @@ class Server:
             await container.aclose()
 
     def run(self) -> None:
+        """
+        Example:
+            >>> server.run()  # doctest: +SKIP
+        """
         asyncio.run(self.serve())

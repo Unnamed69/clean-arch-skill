@@ -15,10 +15,22 @@ class GreetingRepository:
         self._store = store
 
     async def save(self, greeting: Greeting) -> StoredGreeting:
+        """
+        Example:
+            >>> await greeting_repository.save(  # doctest: +SKIP
+            ...     Greeting(id="0c7d2f4e9b1a4c3d8e6f5a2b1c0d9e8f", name="Ada", message="Hello, Ada!")
+            ... )
+            StoredGreeting(id='0c7d2f4e9b1a4c3d8e6f5a2b1c0d9e8f', name='Ada', message='Hello, Ada!')
+        """
         self._store.insert(greeting.id, greeting.name, greeting.message)
         return StoredGreeting(id=greeting.id, name=greeting.name, message=greeting.message)
 
     async def get(self, greeting_id: str) -> StoredGreeting | None:
+        """
+        Example:
+            >>> await greeting_repository.get("0c7d2f4e9b1a4c3d8e6f5a2b1c0d9e8f")  # doctest: +SKIP
+            StoredGreeting(id='0c7d2f4e9b1a4c3d8e6f5a2b1c0d9e8f', name='Ada', message='Hello, Ada!')
+        """
         row = self._store.fetch(greeting_id)
         if row is None:
             return None

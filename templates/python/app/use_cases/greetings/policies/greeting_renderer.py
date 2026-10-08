@@ -18,7 +18,13 @@ class GreetingRenderer:
     def render(self, name: str) -> str:
         """The message for a validated name. Raises ValueError on an empty or over-long name —
         the interactor lets it propagate; this rule does not know about transports or status
-        codes (CA-02: framework-free core)."""
+        codes (CA-02: framework-free core).
+
+        Example:
+            >>> greeting_renderer = GreetingRenderer(max_name_length=10)
+            >>> greeting_renderer.render("  Ada ")
+            'Hello, Ada!'
+        """
         cleaned = name.strip()
         if not cleaned:
             raise ValueError("name must not be empty")

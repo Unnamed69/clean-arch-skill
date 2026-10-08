@@ -38,6 +38,11 @@ class ContainerBuilder:
         self._notifier_factory = notifier_factory
 
     def wire(self) -> Container:
+        """
+        Example:
+            >>> container_builder.wire()  # doctest: +SKIP
+            <app.bootstrap.container.Container object at 0x...>
+        """
         settings = self._settings
 
         # Boot order is close order reversed: each provider joins `providers` the instant it is
@@ -60,7 +65,12 @@ class ContainerBuilder:
         """The ONE read of `notifications_enabled` in the whole process (CA-13). Off is not "no
         collaborator", it is `NoNotifier` — so `CreateGreeting` has no branch to take. On the
         enabled path the HTTP provider is constructed here and appended to `providers`; with the
-        flag off it is never constructed, so the default template touches no network at all."""
+        flag off it is never constructed, so the default template touches no network at all.
+
+        Example:
+            >>> container_builder._notifier(Settings(notifications_enabled=False), [])  # doctest: +SKIP
+            NoNotifier()
+        """
         if not settings.notifications_enabled:
             return NoNotifier()
         provider = self._notifier_factory(settings)

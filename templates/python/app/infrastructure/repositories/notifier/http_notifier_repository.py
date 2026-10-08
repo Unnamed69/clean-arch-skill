@@ -13,6 +13,13 @@ class HttpNotifierRepository:
         self._provider = provider
 
     async def notify(self, greeting: StoredGreeting) -> NotificationResult:
+        """
+        Example:
+            >>> await http_notifier_repository.notify(  # doctest: +SKIP
+            ...     StoredGreeting(id="0c7d2f4e9b1a4c3d8e6f5a2b1c0d9e8f", name="Ada", message="Hello, Ada!")
+            ... )
+            NotificationResult(delivered=True, detail='status=200')
+        """
         response = await self._provider.post_notification({"id": greeting.id, "message": greeting.message})
         return NotificationResult(
             delivered=response.status_code < 300, detail=f"status={response.status_code}"

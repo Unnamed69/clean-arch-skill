@@ -232,6 +232,7 @@ No row fits → STOP and ask. Never park a file at a package root and never wide
 | CA-23 placement-manifest | every source file matches one placement row (glob → role → type-name pattern); no `*Driver`/`*Scheduler` types; no dead rows |
 | CA-24 sources-are-tracked | no source or build file matched by `.gitignore`; name packages after what they hold (`build_info`, not `build`) |
 | CA-25 named-predicates-over-negated-compounds | no `not (...)`/`!(...)` over and/or: a named predicate, never a De Morgan flip |
+| CA-26 function-examples | every function and method's doc ends with an example: the call (args + kwargs) and its sample return; pure ones run, impure ones are marked skipped |
 
 Full text, incidents and exemptions: the `clean-arch` skill, `references/rules.md`.
 

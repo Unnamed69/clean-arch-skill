@@ -28,13 +28,28 @@ class HttpNotifierProvider:
         self._client: httpx.AsyncClient | None = None
 
     async def open(self) -> None:
+        """
+        Example:
+            >>> await http_notifier_provider.open()  # doctest: +SKIP
+        """
         self._client = self._client_factory(base_url=self._base_url, timeout=5.0)
 
     async def aclose(self) -> None:
+        """
+        Example:
+            >>> await http_notifier_provider.aclose()  # doctest: +SKIP
+        """
         if self._client is not None:
             await self._client.aclose()
             self._client = None
 
     async def post_notification(self, payload: dict[str, Any]) -> httpx.Response:
+        """
+        Example:
+            >>> await http_notifier_provider.post_notification(  # doctest: +SKIP
+            ...     {"id": "0c7d2f4e9b1a4c3d8e6f5a2b1c0d9e8f", "message": "Hello, Ada!"}
+            ... )
+            <Response [200 OK]>
+        """
         assert self._client is not None, "post_notification called before open()"
         return await self._client.post("/notifications", json=payload)

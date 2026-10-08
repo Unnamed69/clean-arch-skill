@@ -12,6 +12,10 @@ from app.infrastructure.settings import Settings
 
 
 def main() -> None:
+    """
+    Example:
+        >>> main()  # doctest: +SKIP
+    """
     settings = Settings()
     Server(settings, ContainerBuilder(settings)).run()
 

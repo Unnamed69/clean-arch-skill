@@ -163,6 +163,7 @@ Each line cost chat-v2 a re-plan or a re-review.
 - **Project gate green ≠ kit audit green.** chat-v2's own gate (import-linter + placement test) accepted `infrastructure/write_behind/`; the kit's CA-22 rejected it two packets later, after more code sat on it. → Run the kit audit with the project's config after every packet; check design lists against the kit's placement rules, not only the project manifest.
 - **Source package ignored by `.gitignore`.** `providers/build/` matched the root `.gitignore: build`; 860 tests were green while the file was absent from every checkout and the image. → Name packages after what they hold (`build_info`, not `build`); CA-24 from step 2.
 - **Negated compound flipped instead of named.** `while not (stopping and queue.empty())` read as a puzzle, and the tempting De Morgan fix only moves it. → Extract a named predicate (`while not self._drained()`); CA-25.
+- **A function's contract lived in its callers.** Reading what a method returned meant opening the dto, the port and a test; agents guessed and reviewers re-traced. → Every function's docstring ends with an `Example:` call (args + kwargs) and its sample return, doctest-run when pure; CA-26.
 
 ## Process lessons
 

@@ -24,7 +24,15 @@ class NotificationResult:
 
 
 class Notifier(Protocol):
-    async def notify(self, greeting: StoredGreeting) -> NotificationResult: ...
+    async def notify(self, greeting: StoredGreeting) -> NotificationResult:
+        """
+        Example:
+            >>> await notifier.notify(  # doctest: +SKIP
+            ...     StoredGreeting(id="0c7d2f4e9b1a4c3d8e6f5a2b1c0d9e8f", name="Ada", message="Hello, Ada!")
+            ... )
+            NotificationResult(delivered=True, detail='status=200')
+        """
+        ...
 
 
 @dataclass(frozen=True)
@@ -35,4 +43,11 @@ class NoNotifier:
     NOT_CONFIGURED = "notifications disabled"
 
     async def notify(self, greeting: StoredGreeting) -> NotificationResult:
+        """
+        Example:
+            >>> await no_notifier.notify(  # doctest: +SKIP
+            ...     StoredGreeting(id="0c7d2f4e9b1a4c3d8e6f5a2b1c0d9e8f", name="Ada", message="Hello, Ada!")
+            ... )
+            NotificationResult(delivered=False, detail='notifications disabled')
+        """
         return NotificationResult(delivered=False, detail=self.NOT_CONFIGURED)

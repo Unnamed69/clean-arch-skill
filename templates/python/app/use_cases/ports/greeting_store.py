@@ -23,9 +23,22 @@ class StoredGreeting:
 
 
 class GreetingStore(Protocol):
-    async def save(self, greeting: Greeting) -> StoredGreeting: ...
+    async def save(self, greeting: Greeting) -> StoredGreeting:
+        """
+        Example:
+            >>> await greeting_store.save(  # doctest: +SKIP
+            ...     Greeting(id="0c7d2f4e9b1a4c3d8e6f5a2b1c0d9e8f", name="Ada", message="Hello, Ada!")
+            ... )
+            StoredGreeting(id='0c7d2f4e9b1a4c3d8e6f5a2b1c0d9e8f', name='Ada', message='Hello, Ada!')
+        """
+        ...
 
     async def get(self, greeting_id: str) -> StoredGreeting | None:
         """A nullable RETURN value on a regular method — legal under CA-13, which scopes the
-        no-nullable-collaborators rule to constructor parameters only."""
+        no-nullable-collaborators rule to constructor parameters only.
+
+        Example:
+            >>> await greeting_store.get("0c7d2f4e9b1a4c3d8e6f5a2b1c0d9e8f")  # doctest: +SKIP
+            StoredGreeting(id='0c7d2f4e9b1a4c3d8e6f5a2b1c0d9e8f', name='Ada', message='Hello, Ada!')
+        """
         ...

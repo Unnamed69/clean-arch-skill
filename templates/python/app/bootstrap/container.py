@@ -15,9 +15,19 @@ from app.use_cases.greetings.create_greeting import CreateGreeting
 
 
 class Lifecycle(Protocol):
-    async def open(self) -> None: ...
+    async def open(self) -> None:
+        """
+        Example:
+            >>> await lifecycle.open()  # doctest: +SKIP
+        """
+        ...
 
-    async def aclose(self) -> None: ...
+    async def aclose(self) -> None:
+        """
+        Example:
+            >>> await lifecycle.aclose()  # doctest: +SKIP
+        """
+        ...
 
 
 class Container:
@@ -37,13 +47,21 @@ class Container:
         """Phase two of the boot (CA-15): open every provider in boot order. Nothing here is
         caught — a provider that cannot open must exit the process with a visible traceback, and
         the caller's `finally` closes whatever this got open before it raised (that is the whole
-        reason opening lives on `Container` and not on `ContainerBuilder`)."""
+        reason opening lives on `Container` and not on `ContainerBuilder`).
+
+        Example:
+            >>> await container.start()  # doctest: +SKIP
+        """
         for provider in self.providers:
             await provider.open()
 
     async def aclose(self) -> None:
         """Reverse of boot order, providers only. Idempotent: `Server` closes the container from
-        both the ASGI lifespan and `serve()`'s `finally`, and a second call must be a no-op."""
+        both the ASGI lifespan and `serve()`'s `finally`, and a second call must be a no-op.
+
+        Example:
+            >>> await container.aclose()  # doctest: +SKIP
+        """
         if self._closed:
             return
         self._closed = True

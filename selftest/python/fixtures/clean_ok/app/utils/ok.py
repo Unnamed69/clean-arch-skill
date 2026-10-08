@@ -2,4 +2,9 @@
 
 
 def helper(x: int) -> int:
+    """
+    Example:
+        >>> helper(41)
+        42
+    """
     return x + 1

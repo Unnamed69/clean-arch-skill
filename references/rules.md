@@ -19,7 +19,8 @@ CA-23's closed interactor-verb / policy-role-noun allow-lists come from it. `R15
 chat-v2 write-behind split (commit `28e44cd7`, generic buffer vs retrieval adapter): CA-22's `mechanism_dirs`,
 their import tripwire and CA-07's sibling-repository check (its "write-behind adapters never bind to a
 concrete store" contract, generalised) come from it. A bare commit hash cites a chat-v2 commit with no
-plan behind it: `8d86ef2b` (with its lesson) gives CA-24, `b9ca0526` gives CA-25.
+plan behind it: `8d86ef2b` (with its lesson) gives CA-24, `b9ca0526` gives CA-25. `U` marks a user
+request with no incident behind it: CA-26 (chat-v2, 2026-10-08).
 
 ## Layer map (rings)
 
@@ -58,7 +59,7 @@ Directory names are the contract: every check discovers code by ring directory
 | S1 structural | wrong dependency direction or hidden wiring; spreads with every copy | CA-01 CA-02 CA-07 CA-09 CA-15 CA-16 CA-21 CA-22 |
 | S2 silent-corruption | turns a mis-wire into a wrong value instead of a crash | CA-10 CA-11 CA-12 CA-13 CA-14 |
 | S3 shape | makes code untestable or unreviewable, no wrong value yet | CA-03 CA-04 CA-05 CA-06 CA-08 CA-17 CA-20 CA-23 |
-| S4 recommended | adopt when the project has the trigger (SQL, test-support helpers, a git work tree); code-shape hygiene | CA-18 CA-19 CA-24 CA-25 |
+| S4 recommended | adopt when the project has the trigger (SQL, test-support helpers, a git work tree); code-shape hygiene | CA-18 CA-19 CA-24 CA-25 CA-26 |
 
 ## Provenance table
 
@@ -89,6 +90,7 @@ Directory names are the contract: every check discovers code by ring directory
 | CA-23 | placement-manifest | **R13** | directory + AST scan (N/A until adopted) |
 | CA-24 | sources-are-tracked (recommended) | L `8d86ef2b` | `git check-ignore` (N/A outside a git work tree) |
 | CA-25 | named-predicates-over-negated-compounds (recommended) | `b9ca0526` | AST (the De Morgan flip: review) |
+| CA-26 | function-examples (recommended) | U (chat-v2 2026-10-08) | AST + doctest (py); review (ts, go) |
 
 ---
 
@@ -315,6 +317,15 @@ Directory names are the contract: every check discovers code by ring directory
 - **Smell:** a negated parenthesised compound in a loop or guard; the same condition hand-flipped by De Morgan.
 - **Fix:** a private predicate method (or local named boolean) named for the state it tests (`_drained`, `_idle`); negate the name, not the expression.
 - **Tripwire:** AST — a negation whose operand (parentheses stripped) is an `and`/`or` fails. Exact, no false positives. On by default; config switch py `negated_compound_check`, ts `negatedCompoundCheck`, go `NegatedCompoundCheck` — switched off, the rule reports N/A. The De Morgan flip stays review-only: `not a or not b` is the same shape as an ordinary guard.
+- **Scope:** all hand-written source (generated dirs skipped).
+
+## CA-26 function-examples (recommended)
+
+- **Rule:** every hand-written function and method ends its docstring (py) / doc comment (ts, go) with an example: the call with its args and kwargs, and a sample return value, in the language's standard doc-example form. Python: a PEP 257 docstring `Example:` section of doctest `>>>` lines. TypeScript: a TSDoc/JSDoc `@example` block. Go: a `// Example:` line in the doc comment, or an `ExampleXxx` test function in the package. Every parameter without a default appears (keyword-only ones by keyword); a function returning nothing (`-> None`, `void`, no results) shows no return. Pure examples run (py doctest; go `ExampleXxx` with `// Output:`). Impure ones (I/O, awaits, settings/pool/client) are marked skipped (`# doctest: +SKIP`) but still show a truthful call and a truthful sample return. Exempt: dunders/constructors, overload stubs, closures (a def inside a function body), generated dirs. Port/interface method stubs are NOT exempt: the example documents the contract.
+- **Why:** U, chat-v2 2026-10-08. The user asked for every function to carry an args/kwargs/return sample so agents and reviewers can read a function's contract without tracing its callers. A sample return next to the signature is the cheapest executable documentation, and doctest keeps the pure ones honest.
+- **Smell:** a docstring that explains a function in prose but never shows a call; a return type you must open three files to picture.
+- **Fix:** add the Example block (Python shape: `lang/python.md` §CA-26 in Python form; TS/Go idiom: their §Checks row). Set-up lines first, then the call with every required argument, then its return on the next line. Runnable when pure; skipped on every line when impure. Read the function body and the return type before writing the sample; never invent one.
+- **Tripwire:** Python: AST over every def at module level or directly in a class body (classes nest; dunders, `@overload` stubs and closures skipped). The first failing of: (a) no docstring; (b) no `Example:`/`Examples:` header line; (c) no `>>>` statement after the header calling the function (an `await` call counts; a `@property` needs an attribute access instead); (d) a parameter without a default left uncovered (self/cls aside; keyword-only ones by keyword; `*args` needs a positional beyond the declared ones, `**kwargs` an undeclared keyword); (e) no expected-output line right after the covering call, unless the return annotation is literally `None`. One finding per def, at its `def` line. On by default; config switch py `function_examples_check` — switched off, the rule reports N/A. Companion: doctest runs every unskipped example. TypeScript and Go: review-only in this revision (no checker yet). Whether a skipped sample return is truthful stays review-only in every language.
 - **Scope:** all hand-written source (generated dirs skipped).
 
 ---

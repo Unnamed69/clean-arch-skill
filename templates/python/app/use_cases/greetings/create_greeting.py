@@ -27,6 +27,11 @@ class CreateGreeting:
         self._renderer = renderer
 
     async def execute(self, name: str) -> GreetingResponse:
+        """
+        Example:
+            >>> await create_greeting.execute("Ada")  # doctest: +SKIP
+            GreetingResponse(id='0c7d2f4e9b1a4c3d8e6f5a2b1c0d9e8f', message='Hello, Ada!', notified=False)
+        """
         message = self._renderer.render(name)
         greeting = Greeting(id=new_id(), name=name, message=message)
         stored = await self._store.save(greeting)

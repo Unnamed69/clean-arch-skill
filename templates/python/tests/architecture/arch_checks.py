@@ -202,6 +202,10 @@ class Config:
     # CA-25: `not (<and/or>)` is a finding. On by default; False reports CA-25 N/A.
     negated_compound_check: bool = True
 
+    # CA-26: every module-level function and method carries an `Example:` doctest block (a call
+    # with its args + kwargs and a sample return). On by default; False reports CA-26 N/A.
+    function_examples_check: bool = True
+
 
 # CA-23 name patterns reused by several PROJECT_PLACEMENTS rows.
 NO_CLASSES = r"(?!)"
@@ -1858,6 +1862,200 @@ def check_ca_25(ctx: Ctx) -> list[Finding] | None:
 
 
 # =====================================================================================
+# CA-26 function-examples (recommended; `function_examples_check`)
+# =====================================================================================
+
+_EXAMPLE_HEADERS = frozenset({"Example:", "Examples:"})
+_DOCTEST_DIRECTIVE = re.compile(r"\s*#\s*doctest:.*$")
+_PROPERTY_DECORATORS = frozenset({"property", "cached_property", "setter", "deleter"})
+_CA26_FIX = (
+    "add an `Example:` block with `>>>` call (args + kwargs) and its return sample; "
+    "`# doctest: +SKIP` when impure"
+)
+
+_Def = ast.FunctionDef | ast.AsyncFunctionDef
+
+
+@dataclass(frozen=True)
+class _ExampleStatement:
+    """One parsed `>>>` statement of an Example block, and whether an expected-output line follows."""
+
+    tree: ast.Module
+    has_output: bool
+
+
+def _trailing_name(node: ast.expr) -> str:
+    """The last name of a callee or decorator: `overload` for `@overload`, `@typing.overload` and
+    `@overload(...)`; `setter` for `@x.setter`; `get` for `store.get`."""
+    if isinstance(node, ast.Call):
+        node = node.func
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return node.id if isinstance(node, ast.Name) else ""
+
+
+def _example_scoped_defs(
+    node: ast.AST, prefix: str = "", in_class: bool = False
+) -> list[tuple[_Def, str, bool]]:
+    """(def, qualname, is_method) for every def at module level or directly in a class body
+    (classes nest); a def's own body is never entered, so closures are not returned."""
+    found: list[tuple[_Def, str, bool]] = []
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            found.append((child, prefix + child.name, in_class))
+        elif isinstance(child, ast.ClassDef):
+            found += _example_scoped_defs(child, f"{prefix}{child.name}.", True)
+        elif not isinstance(child, ast.expr):
+            found += _example_scoped_defs(child, prefix, in_class)
+    return found
+
+
+def _prompt_body(line: str, prompt: str) -> str | None:
+    """The text after a doctest prompt (`>>>` or `...`, one following space dropped), or None."""
+    stripped = line.lstrip()
+    if not stripped.startswith(prompt):
+        return None
+    body = stripped[len(prompt) :]
+    return body[1:] if body.startswith(" ") else body
+
+
+def _parse_example_source(source: str) -> ast.Module | None:
+    """`ast.parse` of one doctest statement, a bare leading `await ` stripped first; None when it
+    does not parse."""
+    text = source.strip()
+    if text.startswith("await "):
+        text = text[len("await ") :]
+    try:
+        return ast.parse(text)
+    except SyntaxError:
+        return None
+
+
+def _example_statements(docstring: str) -> list[_ExampleStatement] | None:
+    """The parsed `>>>` statements after the first `Example:`/`Examples:` header line (`...`
+    continuation lines joined, `# doctest:` directives stripped); None when there is no header."""
+    lines = docstring.splitlines()
+    header = next((i for i, line in enumerate(lines) if line.strip() in _EXAMPLE_HEADERS), None)
+    if header is None:
+        return None
+    statements: list[_ExampleStatement] = []
+    i = header + 1
+    while i < len(lines):
+        body = _prompt_body(lines[i], ">>>")
+        i += 1
+        if body is None:
+            continue
+        parts = [_DOCTEST_DIRECTIVE.sub("", body)]
+        while i < len(lines) and (continuation := _prompt_body(lines[i], "...")) is not None:
+            parts.append(_DOCTEST_DIRECTIVE.sub("", continuation))
+            i += 1
+        has_output = i < len(lines) and bool(lines[i].strip()) and _prompt_body(lines[i], ">>>") is None
+        tree = _parse_example_source("\n".join(parts))
+        if tree is not None:
+            statements.append(_ExampleStatement(tree, has_output))
+    return statements
+
+
+def _uncovered_parameters(fn: _Def, is_method: bool, call: ast.Call) -> list[str]:
+    """Parameters without a default that `call` leaves out (self/cls dropped for a non-static
+    method): a positional-or-keyword one passed neither by position (a `*starred` arg covers every
+    positional slot) nor by keyword; a keyword-only one not passed by keyword; `*args` with no
+    positional beyond the declared ones; `**kwargs` with no undeclared keyword (or `**mapping`)."""
+    args = fn.args
+    positional = [a.arg for a in args.posonlyargs + args.args]
+    required = positional[: len(positional) - len(args.defaults)]
+    if is_method and positional and not any(_trailing_name(d) == "staticmethod" for d in fn.decorator_list):
+        positional, required = positional[1:], required[1:]
+    starred = any(isinstance(a, ast.Starred) for a in call.args)
+    passed = sum(1 for a in call.args if not isinstance(a, ast.Starred))
+    keywords = {k.arg for k in call.keywords if k.arg is not None}
+    uncovered = [] if starred else [name for name in required[passed:] if name not in keywords]
+    uncovered += [
+        a.arg
+        for a, default in zip(args.kwonlyargs, args.kw_defaults, strict=True)
+        if default is None and a.arg not in keywords
+    ]
+    if args.vararg and not starred and passed <= len(positional):
+        uncovered.append(f"*{args.vararg.arg}")
+    undeclared = keywords - set(positional) - {a.arg for a in args.kwonlyargs}
+    if args.kwarg and not undeclared and all(k.arg is not None for k in call.keywords):
+        uncovered.append(f"**{args.kwarg.arg}")
+    return uncovered
+
+
+def _calls_to(tree: ast.Module, name: str) -> list[ast.Call]:
+    """Every call in `tree` whose callee is `name` or `<anything>.name`."""
+    return [
+        node for node in ast.walk(tree) if isinstance(node, ast.Call) and _trailing_name(node.func) == name
+    ]
+
+
+def _accesses(tree: ast.Module, name: str) -> bool:
+    """`tree` touches an attribute `name` (`handler.router`)."""
+    return any(isinstance(node, ast.Attribute) and node.attr == name for node in ast.walk(tree))
+
+
+def _example_problem(fn: _Def, qualname: str, is_method: bool) -> str | None:
+    """The first CA-26 failure of one def (no docstring, no Example section, no example call,
+    uncovered parameters, no return sample), or None when it complies."""
+    docstring = ast.get_docstring(fn)
+    if docstring is None:
+        return f"{qualname}: no docstring"
+    statements = _example_statements(docstring)
+    if statements is None:
+        return f"{qualname}: no Example section"
+    if any(_trailing_name(d) in _PROPERTY_DECORATORS for d in fn.decorator_list):
+        covering = [s for s in statements if _accesses(s.tree, fn.name)]
+        if not covering:
+            return f"{qualname}: no example call"
+    else:
+        gaps = [
+            (s, _uncovered_parameters(fn, is_method, call))
+            for s in statements
+            for call in _calls_to(s.tree, fn.name)
+        ]
+        if not gaps:
+            return f"{qualname}: no example call"
+        covering = [s for s, gap in gaps if not gap]
+        if not covering:
+            fewest = min((gap for _s, gap in gaps), key=len)
+            return f"{qualname}: uncovered parameters: {', '.join(fewest)}"
+    returns_none = isinstance(fn.returns, ast.Constant) and fn.returns.value is None
+    if not returns_none and not any(s.has_output for s in covering):
+        return f"{qualname}: no return sample"
+    return None
+
+
+def check_ca_26(ctx: Ctx) -> list[Finding] | None:
+    """Every hand-written module-level function and method (dunders, `@overload` stubs and
+    closures exempt) ends its docstring with an `Example:` doctest block: a call covering every
+    parameter without a default and the value it returns (rules.md CA-26). None (N/A) when
+    `Config.function_examples_check` is off."""
+    if not ctx.config.function_examples_check:
+        return None
+    findings = []
+    for path in ctx.py_files():
+        for fn, qualname, is_method in _example_scoped_defs(ctx.tree(path)):
+            dunder = fn.name.startswith("__") and fn.name.endswith("__")
+            if dunder or any(_trailing_name(d) == "overload" for d in fn.decorator_list):
+                continue
+            problem = _example_problem(fn, qualname, is_method)
+            if problem is not None:
+                findings.append(
+                    Finding(
+                        "CA-26",
+                        "function-examples",
+                        ctx.relpath(path),
+                        fn.lineno,
+                        problem,
+                        _CA26_FIX,
+                        symbol=qualname,
+                    )
+                )
+    return findings
+
+
+# =====================================================================================
 # RP-1: ring registry meta-checks
 # =====================================================================================
 
@@ -1947,6 +2145,7 @@ MECHANICAL_CHECKS = {
     "CA-23": check_ca_23,  # returns None (n/a) when Config.placements is empty
     "CA-24": check_ca_24,  # returns None (n/a) without git or outside a git work tree
     "CA-25": check_ca_25,  # returns None (n/a) when Config.negated_compound_check is off
+    "CA-26": check_ca_26,  # returns None (n/a) when Config.function_examples_check is off
 }
 
 SEVERITY = {
@@ -1975,6 +2174,7 @@ SEVERITY = {
     "CA-23": "S3",
     "CA-24": "S4",
     "CA-25": "S4",
+    "CA-26": "S4",
     "RP-1": "S1",
     "RP-3": "S1",
     "RP-4": "S1",
@@ -2249,6 +2449,7 @@ def run_mechanical_checks(ctx: Ctx) -> dict[str, list[Finding] | None]:
 NA_REASONS = {
     "CA-24": "git unavailable or the root is not inside a git work tree",
     "CA-25": "switched off (Config.negated_compound_check is false)",
+    "CA-26": "switched off (Config.function_examples_check is false)",
 }
 
 

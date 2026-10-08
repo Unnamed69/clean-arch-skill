@@ -40,11 +40,16 @@ from arch_checks import (  # noqa: E402
 )
 
 
-def run_all(root: Path, config: Config | None = None) -> list[Finding]:
+def run_all(root: Path, config: Config | None = None, *, with_examples: bool = False) -> list[Finding]:
+    """Every mechanical check plus the meta-checks. CA-26 (docstring examples) is orthogonal to the
+    ring rules and the one-violation fixtures carry no Example blocks, so it runs only when asked:
+    the negative controls (clean_ok, the template) and the CA-26 tests."""
     config = config or Config()
     ctx = Ctx(root, config)
     findings: list[Finding] = []
-    for fn in MECHANICAL_CHECKS.values():
+    for rule_id, fn in MECHANICAL_CHECKS.items():
+        if rule_id == "CA-26" and not with_examples:
+            continue
         result = fn(ctx)
         if result:
             findings += result
@@ -89,7 +94,7 @@ def test_fixture_yields_exactly_its_rule(fixture_name: str, expected_rule: str) 
 
 
 def test_clean_fixture_yields_nothing() -> None:
-    assert run_all(FIXTURES / "clean_ok") == []
+    assert run_all(FIXTURES / "clean_ok", with_examples=True) == []
 
 
 def test_ca21_violation_names_file_and_line() -> None:
@@ -443,7 +448,7 @@ def test_the_template_itself_yields_nothing() -> None:
     """The clean fixture required by the packet brief: the template project this skill ships is
     itself the positive proof that a from-scratch `init` starts with zero findings."""
     template_root = REPO_ROOT / "templates" / "python"
-    findings = run_all(template_root)
+    findings = run_all(template_root, with_examples=True)
     assert findings == [], [(f.rule_id, f.path, f.line, f.what) for f in findings]
 
 
@@ -751,7 +756,7 @@ def test_ca23_template_ships_adopted_and_green() -> None:
     ctx = Ctx(template_root, project_config())
     assert ctx.config.placements, "the template must ship a filled PROJECT_PLACEMENTS"
     assert MECHANICAL_CHECKS["CA-23"](ctx) == []
-    assert run_all(template_root, project_config()) == []
+    assert run_all(template_root, project_config(), with_examples=True) == []
 
 
 @pytest.mark.parametrize(
@@ -991,3 +996,251 @@ def test_ca25_skips_generated_dirs(tmp_path: Path) -> None:
     gen.mkdir()
     (gen / "queries.py").write_text("def q(a: bool, b: bool) -> bool:\n    return not (a and b)\n")
     assert run_all(root, Config(generated_dirs=["infrastructure/sqlc"])) == []
+
+
+# ---- CA-26 function-examples ----
+
+_REPORT = """class RevenueReport:
+    def __init__(self, currency: str) -> None:
+        self._currency = currency
+
+    def total(self, amounts: list[int], *, game_id: str) -> str:
+{doc}        return f"{{sum(amounts)}} {{self._currency}}"
+"""
+
+_COMPLIANT_DOC = """        \"\"\"Sum of the amounts in the report currency.
+
+        Example:
+            >>> revenue_report = RevenueReport("VND")
+            >>> revenue_report.total([1200, 800], game_id="ptg")
+            '2000 VND'
+        \"\"\"
+"""
+
+
+def _example_doc(*lines: str, indent: int = 8) -> str:
+    """A block-only docstring at `indent` holding `lines` under an `Example:` header."""
+    pad = " " * indent
+    body = "".join(f"{pad}    {line}\n" for line in lines)
+    return f'{pad}"""\n{pad}Example:\n{body}{pad}"""\n'
+
+
+def _def_line(source: str, name: str) -> int:
+    """1-based line of `def name(` / `async def name(` in `source`."""
+    heads = (f"def {name}(", f"async def {name}(")
+    return next(i for i, line in enumerate(source.splitlines(), 1) if line.strip().startswith(heads))
+
+
+def _examples_tree(tmp_path: Path, source: str, rel: str = "app/use_cases/report.py") -> Path:
+    root = tmp_path / "repo"
+    _shutil.copytree(FIXTURES / "clean_ok", root)
+    (root / rel).write_text(source)
+    return root
+
+
+def _ca26_view(root: Path, config: Config | None = None) -> list[tuple[str, str, int, str]]:
+    found = MECHANICAL_CHECKS["CA-26"](Ctx(root, config or Config())) or []
+    return [(f.rule_id, f.path.split("repo/", 1)[-1], f.line, f.what) for f in found]
+
+
+def test_ca26_positional_keyword_only_and_return_sample_pass(tmp_path: Path) -> None:
+    root = _examples_tree(tmp_path, _REPORT.format(doc=_COMPLIANT_DOC))
+    assert run_all(root, with_examples=True) == []
+
+
+@pytest.mark.parametrize(
+    "doc,what",
+    [
+        ("", "no docstring"),
+        ('        """Sum of the amounts in the report currency."""\n', "no Example section"),
+        (
+            _example_doc('>>> revenue_report.average([1200, 800], game_id="ptg")', "'1000 VND'"),
+            "no example call",
+        ),
+        (
+            _example_doc(">>> revenue_report.total([1200, 800])", "'2000 VND'"),
+            "uncovered parameters: game_id",
+        ),
+        (
+            _example_doc('>>> revenue_report.total([1200, 800], "ptg")', "'2000 VND'"),
+            "uncovered parameters: game_id",
+        ),
+        (_example_doc(">>> revenue_report.total()", "'0 VND'"), "uncovered parameters: amounts, game_id"),
+        (_example_doc('>>> revenue_report.total([1200, 800], game_id="ptg")'), "no return sample"),
+    ],
+)
+def test_ca26_each_failure_kind_names_the_def_line(tmp_path: Path, doc: str, what: str) -> None:
+    root = _examples_tree(tmp_path, _REPORT.format(doc=doc))
+    found = run_all(root, with_examples=True)
+    assert [(f.rule_id, f.path.split("repo/", 1)[-1], f.line, f.what, f.symbol) for f in found] == [
+        ("CA-26", "app/use_cases/report.py", 5, f"RevenueReport.total: {what}", "RevenueReport.total")
+    ]
+    assert found[0].fix == (
+        "add an `Example:` block with `>>>` call (args + kwargs) and its return sample; "
+        "`# doctest: +SKIP` when impure"
+    )
+
+
+_SHAPES = """from typing import overload
+
+
+class RevenueReport:
+    def __init__(self, currency: str) -> None:
+        self._currency = currency
+
+    def __repr__(self) -> str:
+        return f"RevenueReport({{self._currency!r}})"
+
+    @overload
+    def scale(self, factor: int) -> int: ...
+    @overload
+    def scale(self, factor: float) -> float: ...
+    def scale(self, factor):
+{scale_doc}        def _clamp(value):
+            return value
+
+        return _clamp(factor)
+
+    def record(self, amount: int) -> None:
+{record_doc}        self._last = amount
+
+    @property
+    def currency(self) -> str:
+{currency_doc}        return self._currency
+
+    async def fetch(self, game_id: str) -> int:
+        \"\"\"Example:
+            >>> await revenue_report.fetch("ptg")  # doctest: +SKIP
+            2000
+        \"\"\"
+        return 2000
+
+    def tag(self, amount: int, *, game_id: str) -> str:
+{tag_doc}        return f"{{game_id}}:{{amount}}"
+"""
+
+
+def _shapes(**docs: str) -> str:
+    defaults = {
+        "scale_doc": _example_doc(">>> revenue_report.scale(2)", "2"),
+        "record_doc": _example_doc(">>> revenue_report.record(1200)  # doctest: +SKIP"),
+        "currency_doc": _example_doc(">>> revenue_report.currency", "'VND'"),
+        "tag_doc": _example_doc(
+            ">>> revenue_report.tag(  # doctest: +SKIP",
+            '...     1200, game_id="ptg"',
+            "... )",
+            "'ptg:1200'",
+        ),
+    }
+    return _SHAPES.format(**{**defaults, **docs})
+
+
+def test_ca26_exemptions_and_accepted_example_shapes_pass(tmp_path: Path) -> None:
+    """Dunders, `@overload` stubs and the closure need no example; `-> None` needs no output line;
+    a `@property` is shown by attribute access; an `await` call line (header on the quote line)
+    parses; a `# doctest: +SKIP` directive before `...` continuation lines is ignored."""
+    root = _examples_tree(tmp_path, _shapes())
+    assert run_all(root, with_examples=True) == []
+
+
+_TAG_MISSING_KEYWORD = _example_doc(
+    ">>> revenue_report.tag(  # doctest: +SKIP", "...     1200", "... )", "'ptg:1200'"
+)
+
+
+@pytest.mark.parametrize(
+    "docs,name,what",
+    [
+        ({"record_doc": _example_doc(">>> revenue_report.total(1200)")}, "record", "no example call"),
+        ({"currency_doc": _example_doc(">>> revenue_report.record(1)")}, "currency", "no example call"),
+        ({"currency_doc": _example_doc(">>> revenue_report.currency")}, "currency", "no return sample"),
+        ({"tag_doc": _TAG_MISSING_KEYWORD}, "tag", "uncovered parameters: game_id"),
+    ],
+)
+def test_ca26_shapes_still_fire(tmp_path: Path, docs: dict[str, str], name: str, what: str) -> None:
+    """The accepted shapes above are not blanket passes: each fails once its example is wrong."""
+    source = _shapes(**docs)
+    root = _examples_tree(tmp_path, source)
+    assert _ca26_view(root) == [
+        ("CA-26", "app/use_cases/report.py", _def_line(source, name), f"RevenueReport.{name}: {what}")
+    ]
+
+
+_SIGNATURES = """class Labels:
+    def __init__(self, prefix: str) -> None:
+        self._prefix = prefix
+
+    def tag(self, *labels: str, **extra: str) -> str:
+{tag_doc}        return self._prefix
+
+    @staticmethod
+    def parse(text: str) -> int:
+{parse_doc}        return int(text)
+
+    class Row:
+        def render(self, value: int) -> str:
+{render_doc}            return str(value)
+"""
+
+
+def _signatures(**docs: str) -> str:
+    defaults = {
+        "tag_doc": _example_doc('>>> labels.tag("dau", source="etl")', "'kpi'"),
+        "parse_doc": _example_doc('>>> Labels.parse("12")', "12"),
+        "render_doc": _example_doc(">>> row.render(7)", "'7'", indent=12),
+    }
+    return _SIGNATURES.format(**{**defaults, **docs})
+
+
+def _tag_doc(call: str) -> dict[str, str]:
+    return {"tag_doc": _example_doc(call, "'kpi'")}
+
+
+@pytest.mark.parametrize(
+    "docs,expected",
+    [
+        ({}, []),
+        (_tag_doc('>>> labels.tag(source="etl")'), [("tag", "Labels.tag: uncovered parameters: *labels")]),
+        (_tag_doc('>>> labels.tag("dau")'), [("tag", "Labels.tag: uncovered parameters: **extra")]),
+        (_tag_doc(">>> labels.tag(*names, **meta)"), []),
+        (
+            {"parse_doc": _example_doc(">>> Labels.parse()", "0")},
+            [("parse", "Labels.parse: uncovered parameters: text")],
+        ),
+        ({"render_doc": ""}, [("render", "Labels.Row.render: no docstring")]),
+    ],
+)
+def test_ca26_variadics_staticmethod_and_nested_classes(
+    tmp_path: Path, docs: dict[str, str], expected: list[tuple[str, str]]
+) -> None:
+    """`*args` needs a positional beyond the declared ones, `**kwargs` an undeclared keyword (a
+    `*starred` / `**mapping` covers them); a staticmethod keeps its first parameter; a method of a
+    nested class is scanned under its dotted qualname."""
+    source = _signatures(**docs)
+    root = _examples_tree(tmp_path, source)
+    assert [(line, what) for _rule, _path, line, what in _ca26_view(root)] == [
+        (_def_line(source, name), what) for name, what in expected
+    ]
+
+
+def test_ca26_skips_generated_dirs(tmp_path: Path) -> None:
+    root = _examples_tree(tmp_path, "def query(game_id: str) -> str:\n    return game_id\n", "app/utils/q.py")
+    gen = root / "app" / "infrastructure" / "sqlc"
+    gen.mkdir()
+    (root / "app" / "utils" / "q.py").rename(gen / "queries.py")
+    assert _ca26_view(root, Config(generated_dirs=["infrastructure/sqlc"])) == []
+    assert _ca26_view(root) == [("CA-26", "app/infrastructure/sqlc/queries.py", 1, "query: no docstring")]
+
+
+def test_ca26_switched_off_is_na(tmp_path: Path) -> None:
+    import json
+
+    root = _examples_tree(tmp_path, _REPORT.format(doc=""))
+    config = Config(function_examples_check=False)
+    assert MECHANICAL_CHECKS["CA-26"](Ctx(root, config)) is None
+    assert run_all(root, config, with_examples=True) == []
+    overrides = tmp_path / "overrides.json"
+    overrides.write_text(json.dumps({"function_examples_check": False}))
+    result = _run_cli("--root", str(root), "--config", str(overrides))
+    assert "N/A   CA-26  switched off (Config.function_examples_check is false)" in result.stdout
+    assert "CA-26 function-examples" not in result.stdout

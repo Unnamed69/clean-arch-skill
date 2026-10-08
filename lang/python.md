@@ -81,9 +81,9 @@ project owns its copy after `init`).
 | CA-21 adapters-take-data-not-policy | `check_ca_21` — providers/repositories/mechanism dirs may import `use_cases` only through `ports`/`dto`/`errors`/`config` | `pytest tests/architecture -k CA-21` |
 | CA-22 infrastructure-holds-only-adapters | `check_ca_22` — every `.py` under `app/infrastructure/` is in `Config.providers_dir`/`repositories_dir`/`generated_dirs`/`mechanism_dirs`, is `Config.settings_module`, or is `infrastructure/__init__.py`; a `mechanism_dirs` file importing any first-party module outside `utils/` and its own dir (type-only included) or any third-party module outside `thirdparty_allow_everywhere` fails; a file under `providers_dir` or a generated dir importing a mechanism fails (only repositories compose one; bootstrap may wire it); a declared dir with no file, and an invalid entry (RP-8), fail too | `pytest tests/architecture -k CA-22` |
 | CA-23 placement-manifest | `check_ca_23`. It returns `None` (N/A) when `Config.placements` is empty. Otherwise every `.py` under `src_root` (minus generated dirs) must match a row, first match wins, globs repo-root relative (`glob_regex`: `*` never crosses `/`, `**/` = zero or more dirs). Public top-level `class`/`type` names must fullmatch the row's `class_names` (`None` = not policed, `NO_CLASSES` = `(?!)`). No class anywhere may end in `banned_type_suffixes` (a leading `_` is ignored). Every row must match a file. The template's own manifest is `PROJECT_PLACEMENTS`: the pytest wrapper uses `project_config()`, and the CLI uses it only when `--root` is this project. Use cases get two rows per feature, `app/use_cases/*/policies/*.py` → `POLICY_NAME` (template: `\w+(Renderer)`) before `app/use_cases/*/*.py` → `INTERACTOR_NAME` (template: `(Create)\w+`); both are closed allow-lists holding only the template's own words, extended deliberately, in review (`\w+Coordinator`, further verbs / role nouns). A policy sub-package (`policies/<builder>/*.py`) needs its own row. | `pytest tests/architecture -k CA-23` |
-
 | CA-24 sources-are-tracked (recommended) | `check_ca_24` — one `git check-ignore --stdin -v -z` run from the repo root over every hand-written `.py` under `src_root` (generated dirs skipped) plus the `Config.build_files` that exist (default `pyproject.toml`, `uv.lock`, `Dockerfile`). Exit 0 → one finding per ignored path (what "`<path>` is ignored by `<source>:<line>:<pattern>`"; a `!pattern` re-include is skipped); exit 1 → pass; any other exit → one `.gitignore` finding "git check-ignore failed (exit <n>): <stderr>". Only untracked files are caught (git never reports a tracked file as ignored). Returns `None` (N/A) when `git` is not on PATH or `git rev-parse --is-inside-work-tree` is not `true` | `pytest tests/architecture -k CA-24` |
 | CA-25 named-predicates-over-negated-compounds (recommended) | `check_ca_25` — `ast.UnaryOp(Not, operand=ast.BoolOp)` anywhere in hand-written source (generated dirs skipped) fails: `not (a and b)`, `not (a or b)`. The De Morgan form (`not a or not b`), simple mixes (`n < m and not s`) and `not (n < m)` pass. Fix: extract a named predicate (`while not self._drained()`). On by default; `Config.negated_compound_check = False` returns `None` (N/A) | `pytest tests/architecture -k CA-25` |
+| CA-26 function-examples (recommended) | `check_ca_26` — every `def`/`async def` at module level or directly in a class body (classes nest) in hand-written source (generated dirs skipped); dunder names, `@overload` stubs and defs inside a function body are skipped. Fails, at the `def` line, the first of: no docstring; no `Example:`/`Examples:` header line; no `>>>` statement after it calling the function (`...` lines joined, prompts and `# doctest:` directives stripped, a leading `await ` stripped, `ast.parse`; the call is an `ast.Call` on `Name(id=name)` or `Attribute(attr=name)`; a `@property`/`cached_property`/setter needs an `Attribute(attr=name)` access instead and skips the next item); a parameter without a default uncovered (self/cls dropped unless `@staticmethod`; keyword-only ones by keyword; the others by position or keyword, a `*starred` arg covering every positional slot; `*args` needs a positional beyond the declared ones; `**kwargs` an undeclared keyword or a `**mapping`); no expected-output line (not blank, not `>>>`/`...`) right after a covering call, unless the return annotation is literally `None`. What reads `<qualname>: no docstring` / `no Example section` / `no example call` / `uncovered parameters: a, b` / `no return sample`. On by default; `Config.function_examples_check = False` returns `None` (N/A). Companion: the template's `test_ca_26_examples_run` runs every unskipped example (doctest, in-process) | `pytest tests/architecture -k "CA-26 or ca_26"` |
 
 Everything else in `rules.md` for each rule (the "why", the smell, the full fix) is prose; the
 table above is the mechanical half only.
@@ -108,7 +108,8 @@ python3 tests/architecture/arch_checks.py --root <repo> --config overrides.json 
 
 A foreign repo gets CA-23 `N/A` unless its `--config` JSON carries `"placements": [{"glob", "role",
 "class_names"}, …]`. CA-24 is `N/A` when `git` is missing or the root is not inside a git
-work tree; CA-25 is `N/A` when the config sets `"negated_compound_check": false`.
+work tree; CA-25 is `N/A` when the config sets `"negated_compound_check": false`; CA-26 likewise
+with `"function_examples_check": false`.
 
 ## Init mutation check
 
@@ -228,3 +229,50 @@ otherwise. A rule class with no collaborators still takes its tunables through `
 to `[call-arg]`/`[attr-defined]` lines under `tests/support/` — the two error codes that mean "a
 constructor's arity or an attribute drifted", not a general type-check gate (the rest of `app/`
 may carry unrelated, out-of-scope mypy findings).
+
+## CA-26 in Python form
+
+Pure: runs under doctest.
+
+```python
+def humanize(name: str) -> str:
+    """underscores -> spaces, Title Case, domain acronyms uppercased ('revenue_vnd' -> 'Revenue VND').
+
+    Example:
+        >>> humanize("revenue_vnd")
+        'Revenue VND'
+    """
+```
+
+Impure (I/O, an awaited coroutine, needs Settings/a pool/a client): `# doctest: +SKIP` on every `>>>`
+line, still a truthful call and a truthful sample return. A long call wraps with `...` lines; the
+directive may sit on the first line.
+
+```python
+    def parse(self, tool_name: str, arguments: dict[str, Any], *, language: Language, game_id: str,
+              catalog: CatalogSnapshot) -> ParsedEnvelope:
+        """<existing prose, unchanged>
+
+        Example:
+            >>> parser.parse(  # doctest: +SKIP
+            ...     "emit_plan", {"answer": "..."}, language="en", game_id="ptg", catalog=catalog
+            ... )
+            ParsedEnvelope(envelope=PlanEnvelope(status='plan', language='en', ...), errors=())
+        """
+```
+
+- Receiver named for its class in snake_case (`parser.parse(...)`); a `@property` as `>>> handler.router`
+  + output; async as `>>> await store.get_turn(...)`; `-> None` has no output line. Realistic values,
+  never `x`/`foo`; elide long reprs with `...`.
+- A docstring that is only the block opens with `"""` on its own line, then `Example:`, then the
+  indented `>>>` lines (the template's form; `ruff format` keeps it). With the header on the quote line
+  (`"""Example:`), `ruff format` dedents the block to the header's level; doctest and CA-26 still pass.
+- Companion run, with `doctest_optionflags = "ELLIPSIS NORMALIZE_WHITESPACE"` under
+  `[tool.pytest.ini_options]`:
+
+  ```sh
+  uv run pytest --doctest-modules app -o addopts="" --ignore=<generated dir>
+  ```
+
+  The template's arch test runs the same doctests in-process (`test_ca_26_examples_run` in
+  `test_architecture.py`), so the normal gate covers them.

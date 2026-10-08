@@ -14,6 +14,12 @@ class TokenScanner:
         pass
 
     def first_gap(self, tokens: list[str]) -> int:
+        """
+        Example:
+            >>> token_scanner = TokenScanner()
+            >>> token_scanner.first_gap(["dau", "wau", "", "mau"])
+            2
+        """
         i = 0
         while True:
             if i >= len(tokens) or tokens[i] == "":

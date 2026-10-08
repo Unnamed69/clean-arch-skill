@@ -26,6 +26,7 @@ package = false
 asyncio_mode = "auto"
 testpaths = ["tests"]
 addopts = "-q"
+doctest_optionflags = "ELLIPSIS NORMALIZE_WHITESPACE"
 
 [tool.ruff]
 line-length = 110

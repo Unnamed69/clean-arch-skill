@@ -3,11 +3,14 @@ extra CLI invocation) is the primary enforcement surface (`references/enforcemen
 §Where checks run: "the normal test suite").
 
 CA-19 is the one exception: its tripwire is a type-check, not an AST/grep check, so it runs mypy
-directly here rather than through `arch_checks.py` (which stays stdlib-only on purpose).
+directly here rather than through `arch_checks.py` (which stays stdlib-only on purpose). CA-26's
+companion (the pure Example blocks run) imports the project's modules, so it lives here too.
 """
 
 from __future__ import annotations
 
+import doctest
+import importlib
 import re
 import shutil
 import subprocess
@@ -92,3 +95,32 @@ def test_ca_19_test_support_helpers_match_the_signatures_they_call() -> None:
         if line.startswith("tests/support/") and _SIGNATURE_DRIFT.search(line)
     ]
     assert not offenders, "\n".join(offenders)
+
+
+# ---- CA-26 function-examples: the AST half is MECHANICAL_CHECKS["CA-26"]; this runs the examples. ----
+
+
+def _source_modules() -> list[str]:
+    """Dotted names of the hand-written modules CA-26 scans (generated dirs skipped)."""
+    names = []
+    for path in CTX.py_files():
+        parts = path.relative_to(CTX.src_root).with_suffix("").parts
+        if parts[-1] == "__init__":
+            parts = parts[:-1]
+        names.append(".".join([CONFIG.root_package, *parts]))
+    return names
+
+
+def test_ca_26_examples_run() -> None:
+    """Every Example block not marked `# doctest: +SKIP` runs green, in-process (the same run as
+    `pytest --doctest-modules app`)."""
+    if not CONFIG.function_examples_check:
+        pytest.skip("CA-26 switched off (Config.function_examples_check is false)")
+    finder = doctest.DocTestFinder()
+    runner = doctest.DocTestRunner(optionflags=doctest.ELLIPSIS | doctest.NORMALIZE_WHITESPACE)
+    report: list[str] = []
+    failed = 0
+    for name in _source_modules():
+        for test in finder.find(importlib.import_module(name)):
+            failed += runner.run(test, out=report.append).failed
+    assert failed == 0, "".join(report)
