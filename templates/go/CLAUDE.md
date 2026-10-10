@@ -24,6 +24,8 @@ Go service, Clean-Architecture rings. Source of truth: [ARCHITECTURE.md](ARCHITE
 
 ## Collaborators
 - Collaborators arrive through `NewX` constructors; `Wire()` builds the graph and opens nothing. Settings and SDK imports only in `providers/`. Handlers take use cases, never ports.
+- Writes that must succeed together in one store: one port method named for the write set; the adapter owns the transaction and no session crosses a port (CA-27).
+- Work spanning stores or services: a saga on `SagaRunner` (`internal/utils/saga.go`) — compensatable steps, at most one pivot, retryable steps; ids and idempotency keys computed before step 1 (CA-28).
 
 ## Gate
 `go test ./tools/archcheck/... -run TestArchitecture` and `go test ./tools/docscheck/...` (both part of `go test ./...`).

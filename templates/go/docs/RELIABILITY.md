@@ -17,6 +17,14 @@ invariant with no enforcement is a gap in [QUALITY_SCORE.md](QUALITY_SCORE.md).
 | Fail loud at boot; no degraded mode | a missing dependency must not surface in production | CA-10 |
 | Notifications off → the Null Object notifier, chosen once in wiring | no nullable-collaborator branches at runtime | CA-13 |
 
+## Atomic write sets (CA-27)
+
+None yet: every write touches one record.
+
+## Sagas (CA-28)
+
+None yet: no work spans stores or services. The runner ships in `internal/utils/saga.go`.
+
 ## Failure modes
 
 | Failure | Effect | Detection | Response |

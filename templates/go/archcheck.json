@@ -1,5 +1,6 @@
 {
   "placements": [
+    {"glob": "utils/saga.go", "role": "saga runner (generic control flow, CA-28)", "type_names": "Saga[A-Za-z0-9]*|RetryPolicy"},
     {"glob": "utils/*.go", "role": "pure helpers", "type_names": ""},
     {"glob": "domain/entities/*.go", "role": "entity", "type_names": ""},
     {"glob": "usecases/dto/*.go", "role": "use-case DTO", "type_names": "[A-Z][A-Za-z0-9]*(Request|Response)"},

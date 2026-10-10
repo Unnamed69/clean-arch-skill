@@ -8,7 +8,7 @@ Transitional items and debt: [docs/exec-plans/tech-debt-tracker.md](docs/exec-pl
 
 | Ring | Directory | Holds | May import |
 |---|---|---|---|
-| utils | `internal/utils/` | pure generic helpers, one category per file | stdlib, `github.com/google/uuid` (everywhere list) |
+| utils | `internal/utils/` | pure generic helpers and generic control flow (`saga`), one category per file | stdlib, `github.com/google/uuid` (everywhere list) |
 | domain | `internal/domain/` | entities, value objects | stdlib, utils, everywhere list |
 | usecases | `internal/usecases/` | interactors in `<feature>/`; the pure policies they compose in `<feature>/policies/`; `ports/` (interfaces + records); `dto/` | domain, utils, everywhere list |
 | interfaces | `internal/interfaces/` | HTTP handlers (`http/handlers/`) | usecases (not ports), domain, utils, stdlib `net/http` |
@@ -25,6 +25,7 @@ One row per KIND of file. It mirrors `placements` in `archcheck.json` (CA-23) ro
 
 | Placement glob | Role | Type names |
 |---|---|---|
+| `utils/saga.go` | saga runner: generic control flow, stdlib only (CA-28) | `Saga*`, `RetryPolicy` |
 | `utils/*.go` | pure helpers | free-form |
 | `domain/entities/*.go` | entity | free-form |
 | `usecases/dto/*.go` | use-case DTO | `*Request`, `*Response` |
@@ -41,6 +42,11 @@ One row per KIND of file. It mirrors `placements` in `archcheck.json` (CA-23) ro
 | `testsupport/*.go` | test fake | `Fake*` |
 
 No row fits → STOP and ask. Never park a file at a package root and never widen a row.
+
+Writes that must succeed together: one store with the write set known up front → a port method named for
+the write set (CA-27); one store with writes that depend on reads inside the transaction → a
+`<Work>UnitOfWork` port; several stores, or a store plus an outside service → a saga interactor on
+`SagaRunner` (CA-28), each step one port call, which may itself be an atomic write.
 
 ## Rules in force
 
@@ -71,6 +77,8 @@ No row fits → STOP and ask. Never park a file at a package root and never wide
 | CA-23 placement-manifest | every source file matches one placement row (glob → role → type-name pattern); no `*Driver`/`*Scheduler` types; no dead rows |
 | CA-24 sources-are-tracked | no source or build file matched by `.gitignore`; name packages after what they hold (`buildinfo`, not `build`) |
 | CA-25 named-predicates-over-negated-compounds | no `!(...)` over `&&`/`||`: a named predicate, never a De Morgan flip |
+| CA-27 atomic-write-sets | one store's write set = one port method; the adapter owns the transaction; no session crosses a port; conflicts → a use-case error, retried by the interactor |
+| CA-28 sagas-span-stores | work across stores/services = a saga on `SagaRunner`: compensatable → pivot → retryable; idempotent keyed steps; pending status; reconciliation when half-done state matters |
 
 Full text, incidents and exemptions: the `clean-arch` skill, `references/rules.md`.
 
