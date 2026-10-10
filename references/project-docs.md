@@ -143,6 +143,8 @@ each new rule, and finalises it at step 7 (`references/refactor-playbook.md`).
 
 ## Collaborators
 - Collaborators arrive through constructors; `wire()` builds the graph and opens nothing. Settings and SDK imports only in `providers/`. Handlers take use cases, never ports.
+- Writes that must succeed together in one store: one port method named for the write set; the adapter owns the transaction and no session crosses a port (CA-27).
+- Work spanning stores or services: a saga on `SagaRunner` (`<src>/utils/saga`) — compensatable steps, at most one pivot, retryable steps; ids and idempotency keys computed before step 1 (CA-28).
 
 ## Gate
 `<arch test command>` and `<docs check command>` (both part of `<test command>`).
@@ -174,7 +176,7 @@ Transitional items and debt: [docs/exec-plans/tech-debt-tracker.md](docs/exec-pl
 
 | Ring | Directory | Holds | May import |
 |---|---|---|---|
-| utils | `<src>/utils/` | pure generic helpers, one category per file | stdlib |
+| utils | `<src>/utils/` | pure generic helpers and generic control flow (`saga`), one category per file | stdlib |
 | domain | `<src>/domain/` | entities, rules | stdlib, utils<, allowed libs> |
 | use_cases | `<src>/use_cases/` | interactors in `<feature>/`; the pure policies they compose in `<feature>/policies/`; `ports/` (interfaces + records); `dto/`; `config`; `errors` | domain, utils |
 | interfaces | `<src>/interfaces/` | handlers, guards, error mappers; `<trigger>/` (e.g. `scheduling/`): timers / queue consumers calling inward | use_cases (not ports), domain, utils, <web framework> |
@@ -197,11 +199,17 @@ One row per KIND of file. It mirrors the `placements` manifest (CA-23) row for r
 | `<src>/interfaces/scheduling/*.<ext>` | timers / queue consumers calling inward | `*Timer`, `*Consumer` |
 | `<src>/infrastructure/providers/<tech>/*_provider.<ext>` | service lifecycle owner, sole SDK/settings reader | `*Provider` |
 | `<src>/infrastructure/repositories/<tech>/*_repository.<ext>` | port over a provider | `<Tech><Thing>Repository` |
+| `<src>/utils/saga.<ext>` | saga runner: generic control flow, stdlib only (CA-28); copied from the skill's template | `Saga*`, `RetryPolicy` |
 | <`<src>/infrastructure/<mechanism>/*.<ext>`> | <tech-agnostic mechanism (declared in `mechanism_dirs`, RP-8); stdlib-only; composed by repositories only> | <the mechanism + its sink Protocol (`WriteBehindBuffer`, `BatchSink`)> |
 | <`<src>/infrastructure/repositories/<mechanism>/*.<ext>`> | <adapter composing the mechanism: `<mechanism>_<thing>_repository` + `*_sink` adapting to a consumer-owned store Protocol> | <`<Mechanism><Thing>Repository`, `*Sink`, `*Store`> |
 | <…> | <…> | <…> |
 
 No row fits → STOP and ask. Never park a file at a package root and never widen a row.
+
+Writes that must succeed together: one store with the write set known up front → a port method named for
+the write set (CA-27); one store with writes that depend on reads inside the transaction → a
+`<Work>UnitOfWork` port; several stores, or a store plus an outside service → a saga interactor on
+`SagaRunner` (CA-28), each step one port call, which may itself be an atomic write.
 
 ## Rules in force
 
@@ -233,6 +241,8 @@ No row fits → STOP and ask. Never park a file at a package root and never wide
 | CA-24 sources-are-tracked | no source or build file matched by `.gitignore`; name packages after what they hold (`build_info`, not `build`) |
 | CA-25 named-predicates-over-negated-compounds | no `not (...)`/`!(...)` over and/or: a named predicate, never a De Morgan flip |
 | CA-26 function-examples | every function and method's doc ends with an example: the call (args + kwargs) and its sample return; pure ones run, impure ones are marked skipped |
+| CA-27 atomic-write-sets | one store's write set = one port method; the adapter owns the transaction; no session crosses a port; conflicts → `use_cases/errors`, retried by the interactor |
+| CA-28 sagas-span-stores | work across stores/services = a saga on `SagaRunner`: compensatable → pivot → retryable; idempotent keyed steps; pending status; reconciliation when half-done state matters |
 
 Full text, incidents and exemptions: the `clean-arch` skill, `references/rules.md`.
 
@@ -500,6 +510,18 @@ invariant with no enforcement is a gap in [QUALITY_SCORE.md](QUALITY_SCORE.md).
 | <Every outbound call has a timeout> | <…> | <test / review> |
 | <Every I/O is awaited; no fire-and-forget> | <…> | <…> |
 | <Queue jobs are idempotent> | <…> | <…> |
+
+## Atomic write sets (CA-27)
+
+| Port method | Store | Writes together | On conflict |
+|---|---|---|---|
+| <`<Port>.<writeSet>`> | <store> | <records written in one transaction> | <use-case error; retries in `<Interactor>`> |
+
+## Sagas (CA-28)
+
+| Interactor | Steps (compensatable → **pivot** → retryable) | Saga id from | Pending status | Reconciliation |
+|---|---|---|---|---|
+| <`<VerbObject>`> | <step → **pivot step** → step> | <event id / idempotency key> | <field and values, or none> | <`<Work>ReconcileTimer`, or none and why> |
 
 ## Failure modes
 

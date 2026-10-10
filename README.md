@@ -10,8 +10,9 @@ Python, TypeScript and Go.
 | `refactor` | turning a vibe-coded repo into that shape | a step-by-step playbook: freeze behaviour first, a shrink-only list of existing violations so tests stay green on day 1, one commit per step; the plan lives in `docs/exec-plans/`, pre-existing docs are frozen in `docs/legacy/` |
 | `audit` | checking any repo, layered or not | findings as `FAIL` / `REVIEW`, each with rule id, `file:line` and a suggested fix; repos with no layers get a smell scan instead; the docs check reports knowledge-base gaps |
 
-The 26 rules (`CA-01`…`CA-26`) are in `references/rules.md`. Each comes from a real incident in the
-refactor that produced this skill, except CA-26 (function examples), a user request.
+The 28 rules (`CA-01`…`CA-28`) are in `references/rules.md`. Each comes from a real incident in the
+refactors that produced this skill, except CA-26 (function examples), a user request
+(`references/rules.md` §Provenance).
 
 The knowledge base follows the harness layout: `AGENTS.md` is a short map (≤150 lines), `docs/` is the
 system of record (design docs, exec plans with progress and decision logs, a tech-debt tracker,
@@ -213,12 +214,12 @@ rm -rf <clone dir>                                           # the clone
 
 ```
 SKILL.md                     entry point: the three modes and their steps
-references/rules.md          the rules CA-01…CA-26 (the only place each rule is defined)
+references/rules.md          the rules CA-01…CA-28 (the only place each rule is defined)
 references/refactor-playbook.md
 references/enforcement-and-hooks.md   registration points RP-1…RP-8, hook + agent stop-gate install protocol
 references/project-docs.md   the knowledge-base layout and the templates the skill writes into a project
 lang/{python,typescript,go}.md        per language: folders, idioms, checks, docs check, commands
-templates/{python,typescript,go}/     what `init` copies: code, arch checks, docs check, example knowledge base
+templates/{python,typescript,go}/     what `init` copies: code (incl. the `utils/saga` runner, CA-28), arch checks, docs check, example knowledge base
 templates/hooks/             language-agnostic agent stop-gate script + settings.json snippet
 templates/commands/          doc-gardening prompt (a Claude Code slash command, or a prompt for any agent)
 selftest/{python,typescript,go}/      the skill's own tests; never copied into projects

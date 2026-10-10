@@ -115,6 +115,8 @@ Done when: CA-07/08 baseline entries = 0; import contract passes with no cache; 
 4. Handlers take interactors; missing interactors created (CA-16).
 5. Triggers split out of use cases into `interfaces/<trigger>/` as `<Thing>Timer`/`<Thing>Consumer`, started by the server lifespan; interval config to the timer (CA-17).
 6. Nothing loose at the infrastructure root: each module goes to `providers/`, `repositories/` or `interfaces/<trigger>/`; an adapter needing another store's capability → a narrow Protocol owned by the consumer, satisfied structurally by the concrete repository, wired in the composition root — never an import of it; stdlib-only machinery goes to a mechanism dir declared in `mechanism_dirs` (RP-8), its store/entity/port knowledge split into the repository that composes it; providers never import a mechanism (CA-22).
+7. Transactions behind ports: a session or transaction handle on a port, or session code outside a repository, becomes one port method per write set with the transaction inside the adapter; driver conflicts map to a `use_cases/errors` error and the retry moves to the interactor (CA-27). Same writes, same order: behaviour unchanged.
+8. Work spanning stores or services that today runs its steps with try/catch-and-log between them is recorded, not converted: rewriting it as a saga (CA-28) changes what happens on failure, so it goes in the plan as a numbered deviation and lands after the refactor, or in its own approved step.
 
 Done when: all remaining non-S4 baseline entries = 0; gate green.
 
@@ -162,6 +164,7 @@ Each line cost chat-v2 a re-plan or a re-review.
 - **A tripwire's own escape hatch.** CA-17 exempted loops with a `break`; a packet agent widened the same hole in a project. → Tripwires flag the shape (waits on the clock), never "has a way out"; probe the closest evasion when rewriting one.
 - **Project gate green ≠ kit audit green.** chat-v2's own gate (import-linter + placement test) accepted `infrastructure/write_behind/`; the kit's CA-22 rejected it two packets later, after more code sat on it. → Run the kit audit with the project's config after every packet; check design lists against the kit's placement rules, not only the project manifest.
 - **Source package ignored by `.gitignore`.** `providers/build/` matched the root `.gitignore: build`; 860 tests were green while the file was absent from every checkout and the image. → Name packages after what they hold (`build_info`, not `build`); CA-24 from step 2.
+- **Transaction handle in a port, invisible to the gate.** The TS kit's CA-02 skipped type-only imports, so `import type { ClientSession } from 'mongoose'` could enter a port green (gusi). → CA-02 counts type-only imports; the write set is the port method, the session stays in the adapter (CA-27).
 - **Negated compound flipped instead of named.** `while not (stopping and queue.empty())` read as a puzzle, and the tempting De Morgan fix only moves it. → Extract a named predicate (`while not self._drained()`); CA-25.
 - **A function's contract lived in its callers.** Reading what a method returned meant opening the dto, the port and a test; agents guessed and reviewers re-traced. → Every function's docstring ends with an `Example:` call (args + kwargs) and its sample return, doctest-run when pure; CA-26.
 

@@ -20,14 +20,19 @@ chat-v2 write-behind split (commit `28e44cd7`, generic buffer vs retrieval adapt
 their import tripwire and CA-07's sibling-repository check (its "write-behind adapters never bind to a
 concrete store" contract, generalised) come from it. A bare commit hash cites a chat-v2 commit with no
 plan behind it: `8d86ef2b` (with its lesson) gives CA-24, `b9ca0526` gives CA-25. `U` marks a user
-request with no incident behind it: CA-26 (chat-v2, 2026-10-08).
+request with no incident behind it: CA-26 (chat-v2, 2026-10-08). `G` marks the gusi_nodejs_api
+clean-architecture refactor: its learner tracking (commit `12335ad9`, two Mongo collections in one
+transaction per write set behind a port) gives CA-27 and the CA-02 type-only tightening; its checkout
+fulfilment (two store writes and a mail, each failure logged and the next step run anyway) gives CA-28
+and the `utils/saga` runner.
 
 ## Layer map (rings)
 
 Inner → outer. An arrow means "may import". Nothing imports outward.
 
 ```
-utils            ring 0  stdlib only; generic pure helpers, one category per file
+utils            ring 0  stdlib only; generic pure helpers and generic control flow (bounded
+                         retry, the saga runner — CA-28), one category per file
   ↑
 domain           ring 1  entities, value objects, id spellings — what stays true without this
   ↑                      service (CA-20). stdlib + utils (+ one validation lib if decided)
@@ -57,7 +62,7 @@ Directory names are the contract: every check discovers code by ring directory
 | Class | Meaning | Rules |
 |---|---|---|
 | S1 structural | wrong dependency direction or hidden wiring; spreads with every copy | CA-01 CA-02 CA-07 CA-09 CA-15 CA-16 CA-21 CA-22 |
-| S2 silent-corruption | turns a mis-wire into a wrong value instead of a crash | CA-10 CA-11 CA-12 CA-13 CA-14 |
+| S2 silent-corruption | turns a mis-wire into a wrong value instead of a crash, or a failure into half-written state | CA-10 CA-11 CA-12 CA-13 CA-14 CA-27 CA-28 |
 | S3 shape | makes code untestable or unreviewable, no wrong value yet | CA-03 CA-04 CA-05 CA-06 CA-08 CA-17 CA-20 CA-23 |
 | S4 recommended | adopt when the project has the trigger (SQL, test-support helpers, a git work tree); code-shape hygiene | CA-18 CA-19 CA-24 CA-25 CA-26 |
 
@@ -91,6 +96,8 @@ Directory names are the contract: every check discovers code by ring directory
 | CA-24 | sources-are-tracked (recommended) | L `8d86ef2b` | `git check-ignore` (N/A outside a git work tree) |
 | CA-25 | named-predicates-over-negated-compounds (recommended) | `b9ca0526` | AST (the De Morgan flip: review) |
 | CA-26 | function-examples (recommended) | U (chat-v2 2026-10-08) | AST + doctest (py); review (ts, go) |
+| CA-27 | atomic-write-sets | **G** `12335ad9` | review (CA-02 catches a driver session type in a port) |
+| CA-28 | sagas-span-stores | **G** | review (the runner rejects a misordered saga before any step runs) |
 
 ---
 
@@ -106,15 +113,15 @@ Directory names are the contract: every check discovers code by ring directory
 ## CA-02 framework-free-core
 
 - **Rule:** `domain` and `use_cases` import only stdlib, `utils`, in-project inner rings, the everywhere-allowed libraries (`references/enforcement-and-hooks.md` §Everywhere-allowed libraries; Python default `pydantic`), and an explicit short per-ring allow-list.
-- **Why:** P1 decision 1: web framework, DB drivers, HTTP clients, YAML, ML libs and settings loaders never enter the core; that is what makes interactors testable with fakes. D: chat-v2 guarded the core with a DENY-list, so `lingua` (an NLP model) entered `domain/rules/language_detector.py` with every gate green — a deny-list only knows the libraries someone already thought of.
+- **Why:** P1 decision 1: web framework, DB drivers, HTTP clients, YAML, ML libs and settings loaders never enter the core; that is what makes interactors testable with fakes. D: chat-v2 guarded the core with a DENY-list, so `lingua` (an NLP model) entered `domain/rules/language_detector.py` with every gate green — a deny-list only knows the libraries someone already thought of. G: the TS and Python kits skipped type-only imports here, so a port could take `import type { ClientSession } from 'mongoose'` (a transaction handle, CA-27) with every gate green.
 - **Smell:** a web-framework exception raised from a use case; a driver type in a port signature.
 - **Fix:** translate at the adapter: the repository catches driver errors and raises a port error from `use_cases/errors`; the handler maps port errors to transport codes.
-- **Tripwire:** import-contract, expressed as an ALLOW-list (stdlib + project + listed libs), not a growing deny-list. New lib = a registration point.
+- **Tripwire:** import-contract, expressed as an ALLOW-list (stdlib + project + listed libs), not a growing deny-list. New lib = a registration point. Type-only imports count (TS `import type`/`export type … from`, Python `if TYPE_CHECKING:`; Go has none): a driver type in a signature couples the core with no runtime edge.
 - **Scope:** `domain/`, `use_cases/` (`utils/` is stricter — stdlib only — under CA-03).
 
 ## CA-03 utils-at-the-bottom
 
-- **Rule:** `utils` is ring 0: stdlib plus the everywhere-allowed libraries only, imports no project ring, one category per file (`text`, `collections`, `timing`, `redaction`…).
+- **Rule:** `utils` is ring 0: stdlib plus the everywhere-allowed libraries only, imports no project ring, one category per file (`text`, `collections`, `timing`, `redaction`, `saga`…). Generic control flow that only calls the functions it is handed (bounded retry, the saga runner of CA-28) belongs here too: it is reachable from every ring and holds no I/O of its own.
 - **Why:** chat-v2 had four private copies of the same dedupe helper and two `_ms` timers; moving them to ring 0 let every ring share one copy without creating an upward edge.
 - **Smell:** duplicated private helpers across rings; a `utils` file importing a domain type; a `helpers.py` grab-bag; a stateless text/number helper living as a method on a service class that other classes take as a collaborator only to call that helper (chat-v2 `LanguageDetector.normalize`/`tokenize`: four classes injected an NLP detector just to fold strings, and an entity took it as a parameter behind a type-only import to dodge a cycle).
 - **Fix:** move the pure generic helper to `utils/<category>`; anything that needs a domain type is a method on that type instead.
@@ -327,6 +334,32 @@ Directory names are the contract: every check discovers code by ring directory
 - **Fix:** add the Example block (Python shape: `lang/python.md` §CA-26 in Python form; TS/Go idiom: their §Checks row). Set-up lines first, then the call with every required argument, then its return on the next line. Runnable when pure; skipped on every line when impure. Read the function body and the return type before writing the sample; never invent one.
 - **Tripwire:** Python: AST over every def at module level or directly in a class body (classes nest; dunders, `@overload` stubs and closures skipped). The first failing of: (a) no docstring; (b) no `Example:`/`Examples:` header line; (c) no `>>>` statement after the header calling the function (an `await` call counts; a `@property` needs an attribute access instead); (d) a parameter without a default left uncovered (self/cls aside; keyword-only ones by keyword; `*args` needs a positional beyond the declared ones, `**kwargs` an undeclared keyword); (e) no expected-output line right after the covering call, unless the return annotation is literally `None`. One finding per def, at its `def` line. On by default; config switch py `function_examples_check` — switched off, the rule reports N/A. Companion: doctest runs every unskipped example. TypeScript and Go: review-only in this revision (no checker yet). Whether a skipped sample return is truthful stays review-only in every language.
 - **Scope:** all hand-written source (generated dirs skipped).
+
+## CA-27 atomic-write-sets
+
+- **Rule:** writes that must succeed together in ONE store go through a port method named for the business write set (`track_course_content(request)`); its adapter opens, commits and aborts the transaction. When the writes depend on reads that must happen inside the transaction, the port is a unit of work named for its work (`QuizRetakeUnitOfWork.run(work)`): the adapter hands the callback store instances already bound to the transaction, and the callback makes store calls only. No transaction handle (session, connection, `tx`) crosses a port. The port's doc comment says which methods are atomic and which are not. A store's write-conflict or transient-transaction error becomes an error in `use_cases/errors`; the interactor owns the retry policy (bounded, CA-17).
+- **Why:** G `12335ad9`. gusi's learner tracking writes progress and activity (two Mongo collections) per attempt. `LearnerProgressTrackingRepository.trackCourseContent(request)` takes plain data (the documents to load and the edits to apply); the adapter loads, applies and commits inside one session and maps write conflicts to `TransactionConflictError`; `TrackLearnerCourseProgress` retries three times with backoff. Nothing in the gate asked for that shape: CA-02 skipped type-only imports, so a port taking `import type { ClientSession } from 'mongoose'` passed, and two separate repository calls with no transaction pass every check.
+- **Smell:** a session or transaction parameter on a port method (even typed `unknown`); an interactor calling write methods on two repositories of one store in a row with no atomic port; `startSession`/`BEGIN` outside a repository; an HTTP call, email or queue publish inside a unit-of-work callback; a retry loop inside the adapter.
+- **Fix:** name the write set and give it one port method taking a named request record (CA-11); move session handling into the adapter; translate conflicts there to a `use_cases/errors` error; retry in the interactor. Read-dependent writes → a `{Work}UnitOfWork` port whose `run` takes the callback, the bound stores in a named `{Work}Stores` record. Work that also touches another store or an outside service is a saga (CA-28); each of its steps may be one of these atomic writes, never the reverse.
+- **Tripwire:** review. CA-02 catches the loudest symptom: a driver session type imported into `domain`/`use_cases`, type-only imports included. Rejected: flagging port parameters named `session`/`tx` — gusi's fellowship sessions and auth refresh sessions are business words.
+- **Scope:** `use_cases/ports/`, the interactors that call them, `infrastructure/repositories/`.
+
+## CA-28 sagas-span-stores
+
+- **Rule:** work that spans more than one store, or a store plus an outside service (payment, file storage, mail, queue), is a saga. The interactor, verb-first and named for the work, runs named steps on the shared `SagaRunner` from `utils/saga`, injected through its constructor (CA-05) and built in `wire()`. Steps come in this order: `compensatable` (each with a `compensation` that undoes it in business terms: a refund, a delete), then at most one `pivot` (the go/no-go), then `retryable` (must eventually succeed; never undone). The runner checks that order before step 1; compensates a failure at or before the pivot, the failing step included, newest first; retries a failing compensation and still runs the rest; and returns a named outcome (`completed`, `compensated`, `compensation-failed`, `incomplete`) instead of throwing. The steps keep the contracts the runner cannot check:
+  - ids and idempotency keys (`<saga id>:<step>`) are computed before step 1; actions return nothing, so a compensation never depends on its action's result;
+  - every action and compensation is idempotent, and a compensation is a no-op when its action never took effect;
+  - the saga id comes from the trigger (event id, request idempotency key), and a unique key on it stops a redelivery from running the work twice;
+  - records the saga touches carry a pending status from the first step until the pivot or the last step: a saga has no isolation;
+  - when half-done state matters, a `<Work>ReconcileTimer` in `interfaces/scheduling/` (CA-17) calls `Reconcile<Work>`, which compensates stale pending work before the pivot and reruns the retryable steps after it;
+  - no saga runs inside a transaction; slow effects go last (a mail step enqueues a job); a saga whose pivot is a payment runs in a queue consumer, not inside an HTTP request;
+  - compensations run outside the caller's cancellation;
+  - the interactor maps `compensated` to a `use_cases/errors` error and logs `compensation-failed`/`incomplete` with the saga id and the step records.
+- **Why:** G. gusi's checkout fulfilment runs after the payment provider has taken the money (the pivot is already behind it): it creates the order, grants scan credits, then mails a confirmation. Each failure is logged and the next step runs anyway, so a failed order write still grants the credits (under the session id), and the only record of what failed is a log line. The order and the credits are one store (a CA-27 write set); the mail is not, so no transaction covers the whole; the webhook can arrive more than once; and a try/catch per step is the shape the next agent copies.
+- **Smell:** consecutive writes to different stores or services with try/catch-and-log between them; a hand-written undo loop; a compensation that reads its action's return value; a non-idempotent step behind a redelivered trigger; a status set only at the end; a saga inside a unit-of-work callback; a `*Saga` class beside the interactor.
+- **Fix:** list the steps; classify each as compensatable, pivot or retryable; reorder so nothing irreversible (mail, a charge you cannot refund) comes before the pivot; give each port taking part an idempotency key or a caller-chosen id and a matching undo method (`put`/`delete`, `charge`/`refund`); compute ids and keys before the run; inject `SagaRunner`; map the outcome. A project without `utils/saga` copies it (and its test) from the skill's template for its language.
+- **Tripwire:** review. Mechanical parts: the runner rejects a malformed step list before any side effect (`SagaShapeError`); CA-03 keeps the runner stdlib-only; CA-23 places it. Audit hint: an interactor writing through two or more ports, or through a port plus an outside service, with neither `SagaRunner` nor an atomic port (CA-27), is `REVIEW CA-28`.
+- **Scope:** `use_cases/` interactors, `utils/saga`, and the ports their steps call. Durable orchestration (a workflow engine, an outbox with a saga log) is out of scope: when a project needs it, it is a provider behind a port and the steps stay the same.
 
 ---
 
