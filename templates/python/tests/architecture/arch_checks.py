@@ -228,6 +228,11 @@ INTERACTOR_NAME = r"(Create)\w+"
 PROJECT_PLACEMENTS: list[dict] = [
     {"glob": "app/**/__init__.py", "role": "package marker", "class_names": NO_CLASSES},
     {"glob": "app/main.py", "role": "process entry point: main()", "class_names": NO_CLASSES},
+    {
+        "glob": "app/utils/saga.py",
+        "role": "saga runner (generic control flow, CA-28)",
+        "class_names": r"Saga\w*|RetryPolicy",
+    },
     {"glob": "app/utils/*.py", "role": "stdlib-only helper functions", "class_names": NO_CLASSES},
     {"glob": "app/domain/entities/*.py", "role": "entities and value objects", "class_names": NOT_AN_ADAPTER},
     {
@@ -518,7 +523,9 @@ def check_ca_02(ctx: Ctx) -> list[Finding]:
             continue
         allow = ctx.allowed_thirdparty(ring)
         for edge in ctx.imports(path):
-            if edge.type_only or ctx.ring_of_module(edge.module) is not None:
+            # TYPE_CHECKING imports count: a driver type in a port signature (a transaction
+            # session) couples the core to the driver without any runtime edge (CA-27).
+            if ctx.ring_of_module(edge.module) is not None:
                 continue
             top = edge.module.split(".")[0]
             if is_stdlib(top) or top in allow:
@@ -2175,6 +2182,8 @@ SEVERITY = {
     "CA-24": "S4",
     "CA-25": "S4",
     "CA-26": "S4",
+    "CA-27": "S2",  # review-only (rules.md); no mechanical check, kept here for report ranking
+    "CA-28": "S2",  # review-only (rules.md); no mechanical check, kept here for report ranking
     "RP-1": "S1",
     "RP-3": "S1",
     "RP-4": "S1",

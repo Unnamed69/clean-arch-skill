@@ -619,6 +619,54 @@ def test_every_default_everywhere_lib_is_allowed_in_every_ring(tmp_path: Path, m
     assert run_all(_clean_tree_importing(tmp_path, module)) == []
 
 
+# ---- CA-02 counts TYPE_CHECKING imports: a driver type in a port is a coupling with no runtime edge ----
+
+
+def _clean_tree_with(tmp_path: Path, rel: str, source: str) -> Path:
+    import shutil
+
+    root = tmp_path / "repo"
+    shutil.copytree(FIXTURES / "clean_ok", root)
+    (root / "app" / rel).write_text(source)
+    return root
+
+
+def test_ca02_port_taking_a_driver_session_under_type_checking_fails(tmp_path: Path) -> None:
+    root = _clean_tree_with(
+        tmp_path,
+        "use_cases/ports/progress_port.py",
+        "from typing import TYPE_CHECKING, Protocol\n"
+        "\n"
+        "if TYPE_CHECKING:\n"
+        "    from motor.motor_asyncio import AsyncIOMotorClientSession\n"
+        "\n"
+        "\n"
+        "class ProgressPort(Protocol):\n"
+        '    async def save(self, session: "AsyncIOMotorClientSession") -> None: ...\n',
+    )
+    assert [(f.rule_id, f.path, f.line, f.what) for f in run_all(root)] == [
+        ("CA-02", "app/use_cases/ports/progress_port.py", 4, "use_cases imports third-party `motor`"),
+    ]
+
+
+def test_ca02_domain_importing_a_driver_type_under_type_checking_fails(tmp_path: Path) -> None:
+    root = _clean_tree_with(
+        tmp_path,
+        "domain/typed.py",
+        "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    from bson import ObjectId  # noqa: F401\n",
+    )
+    assert [(f.rule_id, f.line) for f in run_all(root)] == [("CA-02", 4)]
+
+
+def test_ca02_type_checking_import_of_an_everywhere_lib_passes(tmp_path: Path) -> None:
+    root = _clean_tree_with(
+        tmp_path,
+        "use_cases/typed.py",
+        "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    from pydantic import BaseModel  # noqa: F401\n",
+    )
+    assert run_all(root) == []
+
+
 # ---- CA-23 placement-manifest (config-driven over a copy of clean_ok) ----
 
 from arch_checks import NO_CLASSES, NOT_AN_ADAPTER, glob_regex, project_config  # noqa: E402
