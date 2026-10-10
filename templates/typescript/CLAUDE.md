@@ -24,6 +24,8 @@ TypeScript service, Clean-Architecture rings. Source of truth: [ARCHITECTURE.md]
 
 ## Collaborators
 - Collaborators arrive through constructors; `wire()` builds the graph and opens nothing. Settings and SDK imports only in `providers/`. Handlers take use cases, never ports.
+- Writes that must succeed together in one store: one port method named for the write set; the adapter owns the transaction and no session crosses a port (CA-27).
+- Work spanning stores or services: a saga on `SagaRunner` (`src/utils/saga.ts`) — compensatable steps, at most one pivot, retryable steps; ids and idempotency keys computed before step 1 (CA-28).
 
 ## Gate
 `npm run arch` and `npm run docs` (both part of `npm test`).

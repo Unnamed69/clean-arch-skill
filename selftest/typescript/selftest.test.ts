@@ -273,6 +273,30 @@ describe("import-edge collection", () => {
   });
 });
 
+// ---- CA-02 counts type-only imports: a driver type in a port is a coupling with no runtime edge ----
+
+describe("CA-02 type-only third-party imports", () => {
+  it("a port taking a driver's transaction session through `import type` fails (CA-27)", () => {
+    const root = cleanRepoWith(
+      "use-cases/ports/progress-port.ts",
+      `import type { ClientSession } from "mongoose";\n\nexport interface ProgressPort {\n  save(session: ClientSession): Promise<void>;\n}\n`,
+    );
+    expect(runAll(root).map((f) => [f.ruleId, f.path, f.line, f.what])).toEqual([
+      ["CA-02", "src/use-cases/ports/progress-port.ts", 1, "use-cases imports third-party `mongoose`"],
+    ]);
+  });
+
+  it("`export type ... from` a driver in domain fails too", () => {
+    const root = cleanRepoWith("domain/reexport.ts", `export type { ObjectId } from "mongodb";\n`);
+    expect(runAll(root).map((f) => [f.ruleId, f.line])).toEqual([["CA-02", 1]]);
+  });
+
+  it("a type-only import of an everywhere-allowed library passes", () => {
+    const root = cleanRepoWith("use-cases/typed.ts", `import type { ZodType } from "zod";\n\nexport type Schema = ZodType;\n`);
+    expect(runAll(root)).toEqual([]);
+  });
+});
+
 it("the clean fixture yields nothing", () => {
   expect(runAll(path.join(FIXTURES, "clean_ok"))).toEqual([]);
 });

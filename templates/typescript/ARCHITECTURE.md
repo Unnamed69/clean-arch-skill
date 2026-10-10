@@ -8,7 +8,7 @@ Transitional items and debt: [docs/exec-plans/tech-debt-tracker.md](docs/exec-pl
 
 | Ring | Directory | Holds | May import |
 |---|---|---|---|
-| utils | `src/utils/` | pure generic helpers, one category per file | stdlib, `zod` (everywhere list) |
+| utils | `src/utils/` | pure generic helpers and generic control flow (`saga`), one category per file | stdlib, `zod` (everywhere list) |
 | domain | `src/domain/` | entities, value objects | stdlib, utils, `zod` |
 | use-cases | `src/use-cases/` | interactors in `<feature>/`; the pure policies they compose in `<feature>/policies/`; `ports/` (interfaces + records); `dto/` | domain, utils, `zod` |
 | interfaces | `src/interfaces/` | HTTP handlers (`http/handlers/`) | use-cases (not ports), domain, utils, `fastify`, `fastify-plugin`, `zod` |
@@ -28,6 +28,7 @@ One row per KIND of file. It mirrors `PROJECT_PLACEMENTS` in `tests/architecture
 | `src/bootstrap/container-builder.ts` | composition root | `ContainerBuilder`, `ContainerBuilderFactories` |
 | `src/bootstrap/container.ts` | container | `Container`, `ContainerDeps`, `Lifecycle` |
 | `src/bootstrap/server.ts` | server lifecycle | `Server` |
+| `src/utils/saga.ts` | saga runner: generic control flow, stdlib only (CA-28) | `Saga*`, `RetryPolicy` |
 | `src/utils/*.ts` | pure helpers (free functions) | free-form |
 | `src/domain/entities/*.ts` | entity | any PascalCase name |
 | `src/use-cases/dto/*.ts` | what handlers get back | `*Request`, `*Response` |
@@ -40,6 +41,11 @@ One row per KIND of file. It mirrors `PROJECT_PLACEMENTS` in `tests/architecture
 | `src/interfaces/http/handlers/*.ts` | route-owning handlers | `Handler`, `*Handler` |
 
 No row fits → STOP and ask. Never park a file at a package root and never widen a row.
+
+Writes that must succeed together: one store with the write set known up front → a port method named for
+the write set (CA-27); one store with writes that depend on reads inside the transaction → a
+`<Work>UnitOfWork` port; several stores, or a store plus an outside service → a saga interactor on
+`SagaRunner` (CA-28), each step one port call, which may itself be an atomic write.
 
 ## Rules in force
 
@@ -70,6 +76,8 @@ No row fits → STOP and ask. Never park a file at a package root and never wide
 | CA-23 placement-manifest | every source file matches one placement row (glob → role → type-name pattern); no `*Driver`/`*Scheduler` types; no dead rows |
 | CA-24 sources-are-tracked | no source or build file matched by `.gitignore`; name packages after what they hold (`build-info`, not `build`) |
 | CA-25 named-predicates-over-negated-compounds | no `!(...)` over `&&`/`||`: a named predicate, never a De Morgan flip |
+| CA-27 atomic-write-sets | one store's write set = one port method; the adapter owns the transaction; no session crosses a port; conflicts → a use-case error, retried by the interactor |
+| CA-28 sagas-span-stores | work across stores/services = a saga on `SagaRunner`: compensatable → pivot → retryable; idempotent keyed steps; pending status; reconciliation when half-done state matters |
 
 Full text, incidents and exemptions: the `clean-arch` skill, `references/rules.md`.
 

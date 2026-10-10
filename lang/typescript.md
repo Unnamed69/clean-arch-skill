@@ -36,6 +36,8 @@ proves the same for a `policies/` module three levels deep (§CA-21).
 | Settings | a class whose constructor parses `process.env` once through a `zod` schema into `readonly` fields (`new Env()`), read ONLY in `infrastructure/` (top level, not inside `providers/`/`repositories/` specifically), `bootstrap/`, and `main.ts`. A bare `loadEnv()` FUNCTION is not used — it would be a free function outside `utils/`, i.e. a CA-06 violation; wrapping the same parse in a constructor sidesteps that for free. |
 | Handler / controller | a plain class taking interactors through its constructor, exposing `register(app: FastifyInstance): void` (or the framework's route-registration shape) |
 | Composition root | `class ContainerBuilder { wire(): Container }` (a plain, non-`async` method, no I/O) + `class Container { start(): Promise<void>; close(): Promise<void>; }` (async, owns the lifecycle) |
+| Atomic write set / unit of work (CA-27) | a port method named for the business write set (`trackCourseContent(request)`) whose adapter opens, commits and aborts the transaction; a read-dependent write set is a `{Work}UnitOfWork` port, `run<T>(work: (stores: {Work}Stores) => Promise<T>): Promise<T>`, the stores bound to the session by the adapter. No driver session type in any port signature: `import type` of a driver counts for CA-02. A store conflict rejects as an error class in `use-cases/errors/` |
+| Saga runner (CA-28) | `src/utils/saga.ts` (shipped by the template, with `tests/unit/utils/saga.test.ts`): `new SagaRunner(compensationRetry)` built in `wire()`, injected into the saga interactor; `run(saga, steps): Promise<SagaOutcome>`. `SagaStep` is a union on `kind` (`compensatable` requires `compensation`, `retryable` requires `retry`), so the compiler rejects a compensatable step without its undo; order is checked at run time before step 1. Actions and compensations are `() => Promise<void>` closures over ids and keys computed before the run; a compensation never closes over the request's `AbortSignal` |
 | Entry point | `src/main.ts`, one `export function main(): void`, called with a bare `main();` at module scope (no `if (require.main === module)` — that guard is CommonJS; ESM has no equivalent worth adding for a template) |
 
 ## Registration points (RP-1…RP-8) — where they live in this repo
@@ -83,7 +85,7 @@ list. Criteria for what belongs on this list: `references/enforcement-and-hooks.
 | Rule | Check function (`arch-checks.ts`) | Command |
 |---|---|---|
 | CA-01 dependency-rule | `checkCA01` | `npx vitest run tests/architecture -t CA-01` |
-| CA-02 framework-free-core | `checkCA02` | `npx vitest run tests/architecture -t CA-02` |
+| CA-02 framework-free-core | `checkCA02` — type-only imports (`import type`, `export type … from`) count: a driver type in a port couples the core with no runtime edge (CA-27) | `npx vitest run tests/architecture -t CA-02` |
 | CA-03 utils-at-the-bottom | `checkCA03` | `npx vitest run tests/architecture -t CA-03` |
 | CA-04 ports-owned-inward | `checkCA04` (mechanical subset only; port-as-parameter-type + DTO mapping stay review) | `npx vitest run tests/architecture -t CA-04` |
 | CA-05 constructor-injection | `checkCA05` (scans `ClassDeclaration`s only — see TS form below; "constructs no collaborator" stays review) | `npx vitest run tests/architecture -t CA-05` |
@@ -108,6 +110,8 @@ list. Criteria for what belongs on this list: `references/enforcement-and-hooks.
 | CA-24 sources-are-tracked (recommended, S4) | `checkCA24` — one `git check-ignore --stdin -v` over every hand-written `src/` file plus the build files present at the root (`package.json`, `package-lock.json`/`pnpm-lock.yaml`/`yarn.lock`, `tsconfig*.json`, `Dockerfile`); exit 0 → one finding per ignored path naming `<source>:<line>:<pattern>` (a `!pattern` re-include is skipped), 1 → none, other → one `.gitignore` finding "git check-ignore failed (exit <n>): <stderr>". Returns `null` (n/a) when git is missing or the root is not inside a work tree. Checks untracked files only (git never reports a tracked file as ignored) | `npx vitest run tests/architecture -t CA-24` |
 | CA-25 named-predicates-over-negated-compounds (S4) | `checkCA25` — a `PrefixUnaryExpression` (`!`) whose operand, parens stripped, is a `&&`/`\|\|` `BinaryExpression`. The De Morgan form `!a \|\| !b` and simple mixes (`n < m && !s`) are review-only. On by default; `Config.negatedCompoundCheck: false` returns `null` (n/a) | `npx vitest run tests/architecture -t CA-25` |
 | CA-26 function-examples (recommended, S4) | review-only — inspect by reading; no checker yet. Idiom: each function's/method's TSDoc/JSDoc comment ends with an `@example` block showing the call with its arguments (an options object spelled out) and the value it returns (`// => …`); a `void` function shows no return; interface method signatures included (the example documents the contract) | — |
+| CA-27 atomic-write-sets | review — no check function. CA-02 catches the loudest symptom (a driver session type imported into a port, `import type` included) | — |
+| CA-28 sagas-span-stores | review — no check function. The runner's own shape check rejects a misordered saga before any step runs; the template's `saga.test.ts` covers the runner | — |
 
 Everything else in `rules.md` for each rule (the "why", the smell, the full fix) is prose; the
 table above is the mechanical half only.
@@ -145,7 +149,8 @@ inside a check. Re-check this pin when TS 7 stabilizes and exposes an equivalent
 Every check works off `ImportEdge`s collected per file: `import ... from '...'`, `export ... from
 '...'` (re-exports), `import x = require('...')`, and `require('...')`/dynamic `import('...')`
 calls. `import type { X } from '...'` (and `export type { X } from ...`) is excluded from every
-layer check — the whole-import flag only (`importClause.phaseModifier === SyntaxKind.TypeKeyword`;
+layer check except CA-02 (a third-party type in `domain`/`use-cases` is a coupling even when
+erased) — the whole-import flag only (`importClause.phaseModifier === SyntaxKind.TypeKeyword`;
 the older `ImportClause.isTypeOnly` is deprecated), and `import type x = require('...')` likewise; a MIXED import (`import { type A, b } from
 '...'`) is treated as a runtime edge, matching how the Python kit only excludes a whole
 `TYPE_CHECKING` block, not a per-name flag.

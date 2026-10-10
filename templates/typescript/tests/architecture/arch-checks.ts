@@ -283,6 +283,7 @@ export const PROJECT_PLACEMENTS: Placement[] = [
   { glob: "src/bootstrap/container-builder.ts", role: "composition root", classNames: String.raw`ContainerBuilder(Factories)?` },
   { glob: "src/bootstrap/container.ts", role: "container", classNames: String.raw`Container|ContainerDeps|Lifecycle` },
   { glob: "src/bootstrap/server.ts", role: "server lifecycle", classNames: String.raw`Server` },
+  { glob: "src/utils/saga.ts", role: "saga runner (generic control flow, CA-28)", classNames: String.raw`Saga[A-Za-z0-9]*|RetryPolicy` },
   { glob: "src/utils/*.ts", role: "utils (free functions)", classNames: null },
   { glob: "src/domain/entities/*.ts", role: "entity", classNames: String.raw`[A-Z][A-Za-z0-9]*` },
   { glob: "src/use-cases/dto/*.ts", role: "dto", classNames: String.raw`[A-Z][A-Za-z0-9]*(Request|Response)` },
@@ -682,7 +683,9 @@ export function checkCA02(ctx: Ctx): Finding[] {
     if (ring !== "domain" && ring !== "use-cases") continue;
     const allow = ctx.allowedThirdparty(ring);
     for (const edge of ctx.importEdges(file)) {
-      if (edge.typeOnly || edge.resolvedRing !== null) continue;
+      // Type-only imports count: a driver type in a port signature (a transaction session)
+      // couples the core to the driver without any runtime edge (CA-27).
+      if (edge.resolvedRing !== null) continue;
       if (isBuiltin(edge.specifier)) continue;
       const top = topLevelPackage(edge.specifier);
       if (allow.has(top)) continue;
