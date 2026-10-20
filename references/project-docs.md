@@ -243,6 +243,7 @@ the write set (CA-27); one store with writes that depend on reads inside the tra
 | CA-26 function-examples | every function and method's doc ends with an example: the call (args + kwargs) and its sample return; pure ones run, impure ones are marked skipped |
 | CA-27 atomic-write-sets | one store's write set = one port method; the adapter owns the transaction; no session crosses a port; conflicts → `use_cases/errors`, retried by the interactor |
 | CA-28 sagas-span-stores | work across stores/services = a saga on `SagaRunner`: compensatable → pivot → retryable; idempotent keyed steps; pending status; reconciliation when half-done state matters |
+| CA-29 one-composition-root-per-app | each app (server, CLI, worker) has its own builder, container, settings record and entry point; shared wiring in `<Feature>Factory`; builders never import each other |
 
 Full text, incidents and exemptions: the `clean-arch` skill, `references/rules.md`.
 

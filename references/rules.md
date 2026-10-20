@@ -24,7 +24,8 @@ request with no incident behind it: CA-26 (chat-v2, 2026-10-08). `G` marks the g
 clean-architecture refactor: its learner tracking (commit `12335ad9`, two Mongo collections in one
 transaction per write set behind a port) gives CA-27 and the CA-02 type-only tightening; its checkout
 fulfilment (two store writes and a mail, each failure logged and the next step run anyway) gives CA-28
-and the `utils/saga` runner.
+and the `utils/saga` runner; its operator CLI (PR #1273, steps X.1–X.5, fixed by `dbae62ac` and
+`29d9752f`) gives CA-29 and `references/multiple-apps.md`.
 
 ## Layer map (rings)
 
@@ -49,9 +50,10 @@ interfaces       infrastructure            ring 3, SIBLINGS: neither imports the
    timers / queue consumers calling inward)
                   (+ the settings module; nothing else — CA-22)
   ↑              ↑
-bootstrap        ring 4  composition root: wire() + Container(start/aclose) + Server
+bootstrap        ring 4  composition root: wire() + Container(start/aclose) + Server;
+                         one builder + container per app (CA-29)
   ↑
-main             entry point: build settings once, hand them to Server, run
+main             entry point, one per app: build that app's settings once, wire, run
 ```
 
 Directory names are the contract: every check discovers code by ring directory
@@ -61,7 +63,7 @@ Directory names are the contract: every check discovers code by ring directory
 
 | Class | Meaning | Rules |
 |---|---|---|
-| S1 structural | wrong dependency direction or hidden wiring; spreads with every copy | CA-01 CA-02 CA-07 CA-09 CA-15 CA-16 CA-21 CA-22 |
+| S1 structural | wrong dependency direction or hidden wiring; spreads with every copy | CA-01 CA-02 CA-07 CA-09 CA-15 CA-16 CA-21 CA-22 CA-29 |
 | S2 silent-corruption | turns a mis-wire into a wrong value instead of a crash, or a failure into half-written state | CA-10 CA-11 CA-12 CA-13 CA-14 CA-27 CA-28 |
 | S3 shape | makes code untestable or unreviewable, no wrong value yet | CA-03 CA-04 CA-05 CA-06 CA-08 CA-17 CA-20 CA-23 |
 | S4 recommended | adopt when the project has the trigger (SQL, test-support helpers, a git work tree); code-shape hygiene | CA-18 CA-19 CA-24 CA-25 CA-26 |
@@ -98,6 +100,7 @@ Directory names are the contract: every check discovers code by ring directory
 | CA-26 | function-examples (recommended) | U (chat-v2 2026-10-08) | AST + doctest (py); review (ts, go) |
 | CA-27 | atomic-write-sets | **G** `12335ad9` | review (CA-02 catches a driver session type in a port) |
 | CA-28 | sagas-span-stores | **G** | review (the runner rejects a misordered saga before any step runs) |
+| CA-29 | one-composition-root-per-app | **G** PR #1273 | behaviour tests (real process outside the repo) + review |
 
 ---
 
@@ -360,6 +363,15 @@ Directory names are the contract: every check discovers code by ring directory
 - **Fix:** list the steps; classify each as compensatable, pivot or retryable; reorder so nothing irreversible (mail, a charge you cannot refund) comes before the pivot; give each port taking part an idempotency key or a caller-chosen id and a matching undo method (`put`/`delete`, `charge`/`refund`); compute ids and keys before the run; inject `SagaRunner`; map the outcome. A project without `utils/saga` copies it (and its test) from the skill's template for its language.
 - **Tripwire:** review. Mechanical parts: the runner rejects a malformed step list before any side effect (`SagaShapeError`); CA-03 keeps the runner stdlib-only; CA-23 places it. Audit hint: an interactor writing through two or more ports, or through a port plus an outside service, with neither `SagaRunner` nor an atomic port (CA-27), is `REVIEW CA-28`.
 - **Scope:** `use_cases/` interactors, `utils/saga`, and the ports their steps call. Durable orchestration (a workflow engine, an outbox with a saga log) is out of scope: when a project needs it, it is a provider behind a port and the steps stay the same.
+
+## CA-29 one-composition-root-per-app
+
+- **Rule:** every runnable app of a service (HTTP server, Lambda, queue worker, operator CLI) has its own composition root: its own builder, container, settings record and entry point. All builders implement one contract: `ContainerBuilder<C extends AppContainer> { wire(): C }`, with `AppContainer { start(); close() }`. Wiring two apps share lives in a per-feature factory (`<Feature>Factory` in `bootstrap/`) that each builder calls; builders never import each other. An app's settings record validates exactly what its graph reads. An app's entry point reaches, through its transitive imports, only the modules its own graph uses.
+- **Why:** G (PR #1273, steps X.1–X.5; fixed by `dbae62ac` and `29d9752f`). An operator CLI was bolted onto the Lambda builder as `ContainerBuilder.forOperatorCli()`, with override slots (`mongo?`, `legacyRuntime?: Lifecycle | null`) and a `commands` field on the Lambda `Container`. Review then found five defects, one per patch: (1) the CLI graph still opened the legacy runtime, which connected to the secrets-manager URI and ran DDL *before* the production guard, so the "refuses production" test passed for the wrong reason; (2) the CLI needed the Lambda `Env`, so the patch was `Env.forOperatorCli()`, an `Object.create(Env.prototype)` whose other getters throw: a fake settings object; (3) `wireOperatorCli()` returned a non-container shape from the Lambda builder, and the Lambda container carried `commands` and `interactors` no Lambda read; (4) `main-cli` imported the builder, which imported the legacy runtime, which imported a config module that parsed AWS settings at import time: `pnpm cli --help` crashed outside the repo while every in-repo test passed, because the repo's `.env` filled the gap; (5) the shared wiring first became a static on one builder that the other called, coupling the two roots. X.4 gave the CLI its own root; X.5 made the contract above: `LambdaContainerBuilder`, `CliContainerBuilder` + `CliContainer`, `CliEnv`, `PlatformSettingsFactory`.
+- **Smell:** a static `forX()`/`wireX()` on an existing builder; an override slot only another app fills (`legacyRuntime: null`); a container field one app never reads; a nullable lifecycle; a settings object with throwing or optional getters "for the other app"; one builder importing another; an entry point that needs settings it never uses; `--help` that reads env or connects; a test that passes only with the repo's `.env` or cwd.
+- **Fix:** one set of files per app: `bootstrap/<app>-container-builder` (`<App>ContainerBuilder implements ContainerBuilder<<App>Container>`), `bootstrap/<app>-container`, `<App>Env` in the settings module, `main-<app>`. Shared feature wiring moves to `bootstrap/<feature>-factory`, called by every builder that needs it. Delete the override slots and container fields only the other app used. Answer help and usage errors before any settings read or connection. Order of work, file shapes and tests: `references/multiple-apps.md`.
+- **Tripwire:** behaviour tests, one set per app: (a) a real-process smoke test of the entry point with `cwd` a temp dir outside the repo and only the app's declared settings in the env; (b) `wire()` from exactly those settings opens nothing and its lifecycles are exactly the app's, guard first when there is one; (c) the other app's container has no property of this one. Import contract, added by the project once it has a second app: a `bootstrap/*-container-builder` file imports no other `*-container-builder`; `main-<app>` imports only its own builder (plus types). No kit check yet: the audit reports CA-29 as **review**, reading each entry point's import closure (`lang/<lang>.md` §Checks).
+- **Scope:** `bootstrap/`, the entry points, the settings module.
 
 ---
 

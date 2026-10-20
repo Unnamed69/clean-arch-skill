@@ -167,6 +167,7 @@ Each line cost chat-v2 a re-plan or a re-review.
 - **Transaction handle in a port, invisible to the gate.** The TS kit's CA-02 skipped type-only imports, so `import type { ClientSession } from 'mongoose'` could enter a port green (gusi). → CA-02 counts type-only imports; the write set is the port method, the session stays in the adapter (CA-27).
 - **Negated compound flipped instead of named.** `while not (stopping and queue.empty())` read as a puzzle, and the tempting De Morgan fix only moves it. → Extract a named predicate (`while not self._drained()`); CA-25.
 - **A function's contract lived in its callers.** Reading what a method returned meant opening the dto, the port and a test; agents guessed and reviewers re-traced. → Every function's docstring ends with an `Example:` call (args + kwargs) and its sample return, doctest-run when pure; CA-26.
+- **Second app bolted onto the first app's builder.** An operator CLI became `ContainerBuilder.forOperatorCli()` with override slots; five patches followed (legacy boot before the guard, a fake settings object, dead container fields, an import-time config parse that crashed `--help` outside the repo, builders importing each other). → One composition root per app behind one builder contract, shared wiring in feature factories, a real-process test from outside the repo; CA-29, `references/multiple-apps.md`.
 
 ## Process lessons
 

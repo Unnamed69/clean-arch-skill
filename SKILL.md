@@ -1,12 +1,12 @@
 ---
 name: clean-arch
-description: Clean Architecture with constructor DI and mechanical tripwires for Python, TypeScript and Go services. Use when scaffolding a new project or service that should start layered (init); when refactoring a vibe-coded codebase toward clean architecture, ports/adapters, dependency injection, or a composition root (refactor); or when auditing a codebase for architecture violations such as wrong-direction imports, service locators, nullable collaborators or async wiring (audit).
+description: Clean Architecture with constructor DI and mechanical tripwires for Python, TypeScript and Go services. Use when scaffolding a new project or service that should start layered (init); when refactoring a vibe-coded codebase toward clean architecture, ports/adapters, dependency injection, or a composition root (refactor); when adding a second app (CLI, worker, Lambda) beside an existing one; or when auditing a codebase for architecture violations such as wrong-direction imports, service locators, nullable collaborators or async wiring (audit).
 ---
 
 # clean-arch
 
 Three modes: `init`, `refactor`, `audit`. Rules are defined once in `references/rules.md`
-(ids `CA-01`…`CA-28`); every step below cites them by id.
+(ids `CA-01`…`CA-29`); every step below cites them by id.
 
 ## Step 0 — every mode
 
@@ -61,6 +61,15 @@ REVIEW CA-05 constructor-injection  src/use_cases/reindex.py:40
 ```
 
 Done when: every rule id in `rules.md` was checked or explicitly marked n/a with a reason; findings ranked.
+
+## Adding an app
+
+A second runnable app (operator CLI, queue worker, Lambda, cron job) beside an existing one, in any
+mode: follow `references/multiple-apps.md` steps 1 → 8 before writing a file (CA-29).
+
+Done when: each app has its own builder, container, settings record and entry point; the shared
+wiring sits in feature factories; the real-process test of the new entry point is green from outside
+the repo.
 
 ## Hook / CI install — separate, opt-in, every mode
 

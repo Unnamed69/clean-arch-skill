@@ -124,6 +124,7 @@ prefix-with-slash-boundary is the one matching rule needed).
 | CA-26 function-examples (recommended) | review-only — inspect by reading; no checker yet. Idiom: a `// Example:` line in the doc comment showing the call with its arguments and the result it returns, or an `ExampleXxx` test function in the package ending in `// Output:` (run by `go test`, so a pure one stays honest); a function with no results shows no return; interface methods included | (no check function) |
 | CA-27 atomic-write-sets | review — no check function. CA-02 catches the loudest symptom (a driver transaction type imported into a port) | (no check function) |
 | CA-28 sagas-span-stores | review — no check function. The runner's own shape check rejects a malformed or misordered saga before any step runs; the template's `internal/utils/saga_test.go` covers the runner | (no check function) |
+| CA-29 one-composition-root-per-app | review + behaviour tests — no check function yet. Review: `go list -deps ./cmd/<app>` lists the entry point's closure; another app's builder, container or boot package in it fails. Idiom: one `cmd/<app>/main.go` per app, `internal/bootstrap/<app>_container_builder.go` each implementing `ContainerBuilder[C AppContainer]`, shared wiring in `<feature>_factory.go`. Tests: `references/multiple-apps.md` step 8; the real-process one builds the binary and runs it with `cmd.Dir` a temp dir | (no check function) |
 
 Everything else in `rules.md` for each rule (the "why", the smell, the full fix) is prose; the
 table above is the mechanical half only.

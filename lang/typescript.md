@@ -112,6 +112,7 @@ list. Criteria for what belongs on this list: `references/enforcement-and-hooks.
 | CA-26 function-examples (recommended, S4) | review-only — inspect by reading; no checker yet. Idiom: each function's/method's TSDoc/JSDoc comment ends with an `@example` block showing the call with its arguments (an options object spelled out) and the value it returns (`// => …`); a `void` function shows no return; interface method signatures included (the example documents the contract) | — |
 | CA-27 atomic-write-sets | review — no check function. CA-02 catches the loudest symptom (a driver session type imported into a port, `import type` included) | — |
 | CA-28 sagas-span-stores | review — no check function. The runner's own shape check rejects a misordered saga before any step runs; the template's `saga.test.ts` covers the runner | — |
+| CA-29 one-composition-root-per-app (S1) | review + behaviour tests — no check function yet. Review: `npx madge --ts-config tsconfig.json src/main-<app>.ts` lists the entry point's import closure; another app's builder, container or boot module in it fails. Project import contract once a second app exists: `src/bootstrap/*-container-builder.ts` imports no other `*-container-builder`. Tests: `references/multiple-apps.md` step 8; the real-process one spawns `node --import tsx src/main-<app>.ts` (or the built file) with `cwd` a temp dir | the project's own tests |
 
 Everything else in `rules.md` for each rule (the "why", the smell, the full fix) is prose; the
 table above is the mechanical half only.
