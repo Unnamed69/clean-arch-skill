@@ -25,12 +25,27 @@ import * as process from "node:process";
 import { createRequire, builtinModules } from "node:module";
 import { pathToFileURL, fileURLToPath } from "node:url";
 
-// A structural alias for the "typescript" module's exported shape. We never `import` it
-// statically — see `loadTypeScript` — so we only need its TYPE here (erased at runtime, and this
-// import is itself erasable: a type-only import of a value we load dynamically).
-type TSModule = typeof import("typescript");
-type TSNode = import("typescript").Node;
-type TSSourceFile = import("typescript").SourceFile;
+// A structural alias for the compiler-API shape the checks call. We never `import` it statically
+// — see `loadTypeScript` — so we only need its TYPE here (erased at runtime, and these imports are
+// themselves erasable). Typed against TypeScript 7's `typescript/ast`, plus the classic members
+// `loadTypeScript7` shims; at runtime a TypeScript 5.x/6.x module satisfies the same shape.
+type TSAst = typeof import("typescript/ast");
+type TSModule = TSAst & {
+  createSourceFile(
+    fileName: string,
+    sourceText: string,
+    target: TSAst["ScriptTarget"][keyof TSAst["ScriptTarget"]],
+    setParentNodes: boolean,
+    scriptKind: TSAst["ScriptKind"][keyof TSAst["ScriptKind"]],
+  ): TSSourceFile;
+  forEachChild<T>(node: TSNode, cbNode: (node: TSNode) => T | undefined): T | undefined;
+  isImportCall(node: TSNode): node is import("typescript/ast").CallExpression;
+  isStringLiteralLike(node: TSNode): node is import("typescript/ast").StringLiteralLikeNode;
+  isMethodSignature: TSAst["isMethodSignatureDeclaration"];
+  isPropertySignature: TSAst["isPropertySignatureDeclaration"];
+};
+type TSNode = import("typescript/ast").Node;
+type TSSourceFile = import("typescript/ast").SourceFile;
 
 // =====================================================================================
 // Loading the TypeScript compiler API — target repo's node_modules first, then the skill's own.
@@ -53,19 +68,18 @@ export async function loadTypeScript(root: string): Promise<TSModule> {
       const resolved = req.resolve("typescript");
       const mod = (await import(pathToFileURL(resolved).href)) as { default?: TSModule } & TSModule;
       const candidate = (mod.default ?? mod) as TSModule;
-      // TypeScript 7's package (the Go-based "tsgo" rewrite) no longer exports the classic
-      // Compiler API from its main entry — `req.resolve("typescript")` there resolves to a
-      // `version.cjs` stub with none of `createSourceFile`/`SyntaxKind`/etc. Fail loudly with a
-      // pin hint instead of a cryptic "Cannot read properties of undefined" deep inside a check.
-      if (typeof candidate?.createSourceFile !== "function" || typeof candidate?.SyntaxKind !== "object") {
-        attempts.push(
-          `${baseDir}: resolved "typescript" but it does not expose the classic Compiler API ` +
-            `(createSourceFile/SyntaxKind) — likely TypeScript 7+. Pin \`typescript\` to ^5.9 in ` +
-            "this project (package.json) until this kit tracks the new API.",
-        );
-        return null;
+      if (typeof candidate?.createSourceFile === "function" && typeof candidate?.SyntaxKind === "object") {
+        return candidate; // TypeScript 5.x/6.x: the classic in-process Compiler API.
       }
-      return candidate;
+      // TypeScript 7+ (the Go-based rewrite): the main entry is a `version.cjs` stub; the AST
+      // lives at `typescript/ast` and parsing goes through `typescript/sync`'s API client.
+      const native = await loadTypeScript7(req);
+      if (native) return native;
+      attempts.push(
+        `${baseDir}: resolved "typescript" but found neither the classic Compiler API ` +
+          "(createSourceFile/SyntaxKind) nor the TypeScript 7 `typescript/ast` + `typescript/sync` entries.",
+      );
+      return null;
     } catch (err) {
       attempts.push(`${baseDir}: ${(err as Error).message}`);
       return null;
@@ -81,9 +95,64 @@ export async function loadTypeScript(root: string): Promise<TSModule> {
   if (fromSkill) return fromSkill;
 
   throw new Error(
-    `could not resolve a usable "typescript" (classic Compiler API, ^5.9) from ${root} or the ` +
+    `could not resolve a usable "typescript" (^5.9 or >=7.1) from ${root} or the ` +
       `skill's fallback copy at ${skillFallback}.\n${attempts.join("\n")}`,
   );
+}
+
+/**
+ * Adapts TypeScript 7's `typescript/ast` + `typescript/sync` to the subset of the classic
+ * Compiler API this file calls, so every check below stays version-agnostic. Parsing runs in a
+ * tsgo child process spawned on the first `createSourceFile` and closed on process exit; the
+ * returned SourceFile is a full in-memory tree (parent pointers, getText/getStart, flags).
+ * Returns null when `typescript/ast` / `typescript/sync` are absent (not TypeScript 7).
+ */
+async function loadTypeScript7(req: NodeJS.Require): Promise<TSModule | null> {
+  let astPath: string;
+  let syncPath: string;
+  try {
+    astPath = req.resolve("typescript/ast");
+    syncPath = req.resolve("typescript/sync");
+  } catch {
+    return null;
+  }
+  // Untyped on purpose: this file type-checks against whichever "typescript" the project pins.
+  const ast = (await import(pathToFileURL(astPath).href)) as Record<string, any>;
+  const sync = (await import(pathToFileURL(syncPath).href)) as Record<string, any>;
+  if (typeof ast.SyntaxKind !== "object" || typeof sync.API !== "function") return null;
+
+  let client: { createSourceFile(name: string, text: string, opts?: object): { sourceFile: unknown }; close(): void } | null =
+    null;
+  const getClient = (): NonNullable<typeof client> => {
+    if (!client) {
+      const created = new sync.API({ cwd: process.cwd() });
+      client = created;
+      globalThis.process.once("exit", () => {
+        try {
+          created.close();
+        } catch {
+          // Best effort: the child exits with us either way.
+        }
+      });
+    }
+    return client!;
+  };
+
+  const SK = ast.SyntaxKind;
+  const shim: Record<string, unknown> = {
+    ...ast,
+    createSourceFile: (fileName: string, text: string, _target?: unknown, _setParents?: unknown, scriptKind?: unknown) =>
+      getClient().createSourceFile(fileName, text, scriptKind === undefined ? undefined : { scriptKind }).sourceFile,
+    forEachChild: (node: { forEachChild(cb: (n: unknown) => unknown): unknown }, cb: (n: unknown) => unknown) =>
+      node.forEachChild(cb),
+    // Classic helpers TypeScript 7 dropped or renamed.
+    isImportCall: (n: { kind: number; expression?: { kind: number } }) =>
+      n.kind === SK.CallExpression && n.expression?.kind === SK.ImportKeyword,
+    isStringLiteralLike: (n: { kind: number }) => n.kind === SK.StringLiteral || n.kind === SK.NoSubstitutionTemplateLiteral,
+    isMethodSignature: ast.isMethodSignatureDeclaration,
+    isPropertySignature: ast.isPropertySignatureDeclaration,
+  };
+  return shim as unknown as TSModule;
 }
 
 // =====================================================================================
@@ -364,11 +433,11 @@ function toPosix(p: string): string {
  * so it is typed here by hand: a dynamic `import(...)` parses as a CallExpression whose
  * `.expression` is the `import` keyword token itself.
  */
-function isDynamicImportCall(ts: TSModule, node: import("typescript").CallExpression): boolean {
+function isDynamicImportCall(ts: TSModule, node: import("typescript/ast").CallExpression): boolean {
   return node.expression.kind === ts.SyntaxKind.ImportKeyword;
 }
 
-function unwrapParens(ts: TSModule, node: import("typescript").Expression): import("typescript").Expression {
+function unwrapParens(ts: TSModule, node: import("typescript/ast").Expression): import("typescript/ast").Expression {
   let current = node;
   while (ts.isParenthesizedExpression(current)) {
     current = current.expression;
@@ -389,16 +458,16 @@ function unwrapParens(ts: TSModule, node: import("typescript").Expression): impo
  * collaborator, no reflective read of a contract you own). Found auditing `chat-service`
  * (`src/db/annotations-store.ts`: `'flag' in input ? … : …` over a plain update payload).
  */
-function isMemberAccessTarget(ts: TSModule, node: import("typescript").Expression): boolean {
+function isMemberAccessTarget(ts: TSModule, node: import("typescript/ast").Expression): boolean {
   const inner = unwrapParens(ts, node);
   return ts.isPropertyAccessExpression(inner) || ts.isElementAccessExpression(inner);
 }
 
 function asAnyPropertyAccess(
   ts: TSModule,
-  node: import("typescript").Expression,
+  node: import("typescript/ast").Expression,
   sf: TSSourceFile,
-): import("typescript").AsExpression | null {
+): import("typescript/ast").AsExpression | null {
   if (!ts.isPropertyAccessExpression(node)) return null;
   const inner = unwrapParens(ts, node.expression);
   if (ts.isAsExpression(inner) && inner.type.getText(sf) === "any") return inner;
@@ -774,20 +843,20 @@ export function checkCA04(ctx: Ctx): Finding[] {
 // methods and/or constants). Anything else with no constructor is the finding.
 // =====================================================================================
 
-function classExtendsErrorLike(ts: TSModule, cls: import("typescript").ClassDeclaration, sf: TSSourceFile): boolean {
+function classExtendsErrorLike(ts: TSModule, cls: import("typescript/ast").ClassDeclaration, sf: TSSourceFile): boolean {
   const heritage = cls.heritageClauses?.find((h) => h.token === ts.SyntaxKind.ExtendsKeyword);
   if (!heritage) return false;
   return heritage.types.some((t) => {
-    const name = t.expression.getText(sf);
+    const name = (ts.isExpressionWithTypeArguments(t) ? t.expression : t).getText(sf);
     return name === "Error" || name.endsWith("Error");
   });
 }
 
-function hasConstructor(ts: TSModule, cls: import("typescript").ClassDeclaration): boolean {
+function hasConstructor(ts: TSModule, cls: import("typescript/ast").ClassDeclaration): boolean {
   return cls.members.some((m) => ts.isConstructorDeclaration(m));
 }
 
-function hasStateField(ts: TSModule, cls: import("typescript").ClassDeclaration): boolean {
+function hasStateField(ts: TSModule, cls: import("typescript/ast").ClassDeclaration): boolean {
   // STATIC properties are class-level constants, not per-instance collaborator state — a
   // zero-field Null Object may still declare `static readonly SOME_LABEL = "…"` beside its
   // methods without that alone requiring a constructor.
@@ -1133,7 +1202,7 @@ export function checkCA10(ctx: Ctx): Finding[] {
 // CA-11 named-port-shapes
 // =====================================================================================
 
-function containsTupleType(ts: TSModule, node: import("typescript").TypeNode): boolean {
+function containsTupleType(ts: TSModule, node: import("typescript/ast").TypeNode): boolean {
   let found = false;
   const visit = (n: TSNode): void => {
     if (found) return;
@@ -1163,7 +1232,7 @@ export function checkCA11(ctx: Ctx): Finding[] {
         if (!ts.isMethodSignature(member)) continue;
         const memberName = member.name.getText(sf);
         const typesToCheck = [member.type, ...member.parameters.map((p) => p.type)].filter(
-          (t): t is import("typescript").TypeNode => t !== undefined,
+          (t): t is import("typescript/ast").TypeNode => t !== undefined,
         );
         if (typesToCheck.some((t) => containsTupleType(ts, t))) {
           findings.push(
@@ -1215,7 +1284,7 @@ export function checkCA12(ctx: Ctx): Finding[] {
               "read-ports-directly",
               ctx.relPath(file),
               ctx.lineOf(node, sf),
-              `(${asAny.expression.getText(sf)} as any).${(left as import("typescript").PropertyAccessExpression).name.getText(sf)} ?? …`,
+              `(${asAny.expression.getText(sf)} as any).${(left as import("typescript/ast").PropertyAccessExpression).name.getText(sf)} ?? …`,
               "declare the member on the port and read it directly",
               stem(file),
             ),
@@ -1252,7 +1321,7 @@ export function checkCA12(ctx: Ctx): Finding[] {
 // CA-13 null-object-not-null
 // =====================================================================================
 
-function isNullableTypeNode(ts: TSModule, typeNode: import("typescript").TypeNode): boolean {
+function isNullableTypeNode(ts: TSModule, typeNode: import("typescript/ast").TypeNode): boolean {
   if (ts.isUnionTypeNode(typeNode)) {
     return typeNode.types.some(
       (t) =>
@@ -1389,10 +1458,10 @@ export function checkCA14(ctx: Ctx): Finding[] {
 // =====================================================================================
 
 function isAsyncFunctionLike(ts: TSModule, node: TSNode): node is
-  | import("typescript").FunctionDeclaration
-  | import("typescript").FunctionExpression
-  | import("typescript").ArrowFunction
-  | import("typescript").MethodDeclaration {
+  | import("typescript/ast").FunctionDeclaration
+  | import("typescript/ast").FunctionExpression
+  | import("typescript/ast").ArrowFunction
+  | import("typescript/ast").MethodDeclaration {
   const isFnShape =
     ts.isFunctionDeclaration(node) ||
     ts.isFunctionExpression(node) ||
@@ -1511,7 +1580,7 @@ export function checkCA16(ctx: Ctx): Finding[] {
 
 const WAIT_CALL_NAMES = new Set(["setTimeout", "sleep", "delay"]);
 
-function calleeName(ts: TSModule, node: import("typescript").CallExpression, sf: TSSourceFile): string | null {
+function calleeName(ts: TSModule, node: import("typescript/ast").CallExpression, sf: TSSourceFile): string | null {
   const expr = node.expression;
   if (ts.isIdentifier(expr)) return expr.text;
   if (ts.isPropertyAccessExpression(expr)) return expr.name.getText(sf);
@@ -2114,7 +2183,7 @@ export function checkCA24(ctx: Ctx): Finding[] | null {
 // `!(a && b)` hides the condition's meaning; a named predicate states it. Only the negated-compound
 // half is mechanical: the De Morgan form `!a || !b` is an ordinary guard, left to review.
 
-function isLogicalCompound(ts: TSModule, node: import("typescript").Expression): boolean {
+function isLogicalCompound(ts: TSModule, node: import("typescript/ast").Expression): boolean {
   const inner = unwrapParens(ts, node);
   if (!ts.isBinaryExpression(inner)) return false;
   const op = inner.operatorToken.kind;
@@ -2343,7 +2412,7 @@ export function smellScan(ctx: Ctx): Finding[] {
               "read-ports-directly",
               ctx.relPath(file),
               ctx.lineOf(node, sf),
-              `(${asAny.expression.getText(sf)} as any).${(left as import("typescript").PropertyAccessExpression).name.getText(sf)} ?? …`,
+              `(${asAny.expression.getText(sf)} as any).${(left as import("typescript/ast").PropertyAccessExpression).name.getText(sf)} ?? …`,
               "name the member on the interface you own and read it directly",
               stem(file),
             ),
