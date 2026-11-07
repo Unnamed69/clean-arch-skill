@@ -28,7 +28,7 @@ stale generated doc. Templates: `references/project-docs.md`. A doc-gardening pr
 | For | Needs |
 |---|---|
 | Python kit | `python3` ≥ 3.12 (the checker is stdlib-only); `uv` to run the template project |
-| TypeScript kit | Node ≥ 24 (runs `.ts` directly); `typescript@^5.9` (TypeScript 7 no longer exposes the compiler API the checker uses) |
+| TypeScript kit | Node ≥ 24 (runs `.ts` directly); `typescript@^5.9` or `>=7.1` (template pins `7.1.0-beta`; 7.0.x is not supported) |
 | Go kit | Go ≥ 1.22 (stdlib-only checker) |
 | Install | `git`, plus access to this private repo: `gh auth login` or an SSH key on GitHub |
 
@@ -233,6 +233,6 @@ install.sh                   links the clone into each agent's skills folder
 |---|---|
 | The skill doesn't show up | Start a new session / restart the agent. Check the file is named `SKILL.md` (capitals) and the folder is named `clean-arch`. |
 | `git clone` fails with 404 / permission denied | The repo is private: run `gh auth login` (or add an SSH key) with an account that can see it. |
-| The TS audit errors out loading `typescript` | Run `npm install` in `selftest/typescript`, or install `typescript@^5.9` in the audited repo. TypeScript 7 is not supported. |
+| The TS audit errors out loading `typescript` | Run `npm install` in `selftest/typescript`, or install `typescript@^5.9` or `>=7.1` in the audited repo. TypeScript 7.0.x is not supported (its API is only under `typescript/unstable/*`). |
 | `install.sh` prints `SKIPPED … not a symlink` | There is a real folder at that path, e.g. an older copy. Move it away and re-run. |
 | An audit flags a generic library (CA-02 / CA-03 / CA-07) you consider harmless | If it meets the four criteria in `references/enforcement-and-hooks.md` §Everywhere-allowed libraries, add it to the everywhere list (defaults: Python `pydantic` `attrs` `typing_extensions`; TS `zod`; Go `github.com/google/uuid`). Otherwise allow it for one layer only via `--config` `thirdparty_allow` (RP-2), with a reason and an owner. |

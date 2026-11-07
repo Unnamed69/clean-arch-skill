@@ -129,14 +129,21 @@ project), it falls back to the skill's own copy at `selftest/typescript/node_mod
 relative to `arch-checks.ts`'s own file location, four directories up to the skill root then into
 `selftest/typescript`).
 
-**Version pin: `typescript` must be `^5.x` (the template pins `^5.9.3`).** TypeScript 7 (the
-Go-based "tsgo" rewrite, current as of this writing) restructured the npm package's `exports` map
-so its main entry point (`import "typescript"`) no longer resolves to the classic JS Compiler API
-at all — `req.resolve("typescript")` there lands on a `version.cjs` stub with none of
-`createSourceFile`/`SyntaxKind`. `loadTypeScript` detects this (checks for
-`createSourceFile`/`SyntaxKind` on the resolved module) and fails LOUDLY with a message naming the
-`^5.9` pin, rather than a cryptic `Cannot read properties of undefined` three call frames deep
-inside a check. Re-check this pin when TS 7 stabilizes and exposes an equivalent API surface.
+**Supported versions: `typescript` `^5.9` or `>=7.1` (the template and the skill's fallback pin
+`7.1.0-beta`).** TypeScript 7 (the Go-based rewrite) restructured the npm package: its main entry
+(`import "typescript"`) is a `version.cjs` stub with none of `createSourceFile`/`SyntaxKind`, the
+AST lives at `typescript/ast`, and parsing goes through the `typescript/sync` API client, which
+spawns a tsgo child process. `loadTypeScript` uses the classic module when it has
+`createSourceFile`/`SyntaxKind`; otherwise `loadTypeScript7` builds the same shape from
+`typescript/ast` + `typescript/sync`, shimming the few classic members 7 dropped or renamed
+(`createSourceFile`, `forEachChild` → the `node.forEachChild` method, `isImportCall`,
+`isStringLiteralLike`, `isMethodSignature`/`isPropertySignature` → `…Declaration`). Every check
+runs unchanged on either. TypeScript 7.0.x is NOT supported: it ships the same API only under
+`typescript/unstable/*`, and `loadTypeScript` fails loudly naming both supported ranges.
+
+`arch-checks.ts` is typed against `typescript/ast`, so `npm run typecheck` needs TypeScript ≥ 7.1.
+A project that stays on 5.x for its own build can still RUN the checker (the runtime accepts both),
+but should exclude `tests/architecture/arch-checks.ts` from its `tsconfig.json` `include`.
 
 ## Running the checks
 
