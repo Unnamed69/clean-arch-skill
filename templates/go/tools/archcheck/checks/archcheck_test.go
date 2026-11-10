@@ -8,6 +8,7 @@ import (
 // TestArchitecture is the project's own arch test (SKILL.md §Checks / lang/go.md §Arch test
 // command): `go test ./... -run 'TestArchitecture/CA-06'` runs exactly one rule's mechanical
 // check against templates/go itself (repoRoot three levels up from tools/archcheck/checks).
+// archcheck.json's arch_exceptions apply as in the CLI; REVIEW findings never fail here.
 func TestArchitecture(t *testing.T) {
 	repoRoot, err := filepath.Abs(filepath.Join(".", "..", "..", ".."))
 	if err != nil {
@@ -29,11 +30,7 @@ func TestArchitecture(t *testing.T) {
 	}
 	for id, fn := range MechanicalChecks {
 		t.Run(id, func(t *testing.T) {
-			findings := fn(c)
-			for _, f := range findings {
-				if f.Review {
-					continue // REVIEW findings do not fail the arch test, only FAIL does
-				}
+			for _, f := range ArchTestFailures(c, fn) {
 				t.Errorf("%s %s:%d — %s (fix: %s)", f.RuleID, f.Path, f.Line, f.What, f.Fix)
 			}
 		})

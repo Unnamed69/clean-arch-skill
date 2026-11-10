@@ -7,12 +7,14 @@ import (
 	"regexp"
 )
 
-var constructorNameRe = regexp.MustCompile(`^New[A-Z]\w*$`)
+// constructorNameRe matches a constructor name: a bare New (Go convention: pkg.New when the
+// package has one primary type, as in log.New) or NewX. Newfoo, Newer, new and New_ do not match.
+var constructorNameRe = regexp.MustCompile(`^New([A-Z]\w*)?$`)
 
 // CA-05 constructor-injection (heuristic, mirrors the Python/TS kits' soft heuristic — "constructs
-// no collaborator" stays review in every kit): inside a func named NewX (a constructor) outside
-// utils/, a call to ANOTHER local NewX-shaped constructor means NewX is building its own
-// collaborator instead of taking it as a parameter.
+// no collaborator" stays review in every kit): inside a constructor (New or NewX) outside utils/,
+// a call to ANOTHER local constructor-shaped func (New or NewX) means the constructor is building
+// its own collaborator instead of taking it as a parameter.
 func CheckCA05(c *Ctx) []Finding {
 	var findings []Finding
 	for _, f := range c.Files() {
@@ -77,7 +79,7 @@ func calleeName(e ast.Expr) string {
 }
 
 // CA-06 no-free-functions (Go form): a package-level func outside utils/ that is not a
-// constructor (NewX), main (in cmd/) is a FAIL. init() is FAIL outside cmd/ (a boot-order
+// constructor (New or NewX) or main (in cmd/) is a FAIL. init() is FAIL outside cmd/ (a boot-order
 // surprise CA-10 also cares about). A package-level var holding a non-constant is a FAIL —
 // sentinel `errors.New`/`fmt.Errorf` vars are the allowed exception.
 func CheckCA06(c *Ctx) []Finding {

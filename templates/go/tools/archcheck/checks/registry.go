@@ -49,6 +49,20 @@ func RunMechanicalChecks(c *Ctx) map[string][]Finding {
 	return out
 }
 
+// ArchTestFailures runs check on c and returns its FAIL findings left after c.Config.ArchExceptions
+// (ApplyExceptions, as RunAll applies them for the CLI); REVIEW findings are dropped. The arch
+// test fails on exactly these, so an RP-3 exception the CLI tolerates passes the test too.
+func ArchTestFailures(c *Ctx, check func(*Ctx) []Finding) []Finding {
+	kept, _ := ApplyExceptions(check(c), c.Config.ArchExceptions)
+	var fails []Finding
+	for _, f := range kept {
+		if !f.Review {
+			fails = append(fails, f)
+		}
+	}
+	return fails
+}
+
 // RunAll runs every mechanical check plus the RP-1/RP-5 meta-checks, in the layered pipeline
 // (mechanical checks -> meta-checks -> exceptions -> baseline -> dedupe). Used by both the CLI
 // and the self-test driver.

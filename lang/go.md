@@ -29,7 +29,7 @@ from every hand-written check (CA-19 covers it a different way: the compiler, si
 | Concept | Go spelling |
 |---|---|
 | Component | a struct + methods |
-| Constructor DI | `func NewX(deps...) *X` (or a small value type by value), fields **unexported** |
+| Constructor DI | `func NewX(deps...) *X`, or bare `New` when the package has one primary type (`log.New`); a small value type by value; fields **unexported** |
 | Port (interface) | an `interface` declared in `usecases/ports/<name>.go`. Go idiom prefers **consumer-side** interfaces (declared next to the code that calls them, not next to the implementation) — ports living in `usecases/ports` already ARE the consumer side, so this is consistent with, not a deviation from, normal Go style |
 | Named immutable record | a struct returned **by value**, unexported-or-plain fields, no tuple-ish multi-return beyond `(T, error)` |
 | CA-11 Go form | a port method returns at most `(T, error)`, or `T`, or `error` alone — more than one non-error result fails |
@@ -56,7 +56,7 @@ RP-1…RP-6 and RP-8 live in ONE place: `DefaultConfig()` in `tools/archcheck/ch
 |---|---|
 | RP-1 | `Config.SrcRoot`, `Config.ArchRings`, `Config.IgnoredTopDirs` |
 | RP-2 | `Config.ThirdPartyAllow` (per ring: `[]ThirdPartyAllowEntry{Module, Reason, Owner}`) + `Config.ThirdPartyAllowEverywhere` (every ring incl. utils; default `github.com/google/uuid`; criteria in `references/enforcement-and-hooks.md`) |
-| RP-3 | `Config.ArchExceptions` (`[]ArchException{Rule, Path, Reason, Owner}`) |
+| RP-3 | `Config.ArchExceptions` (`[]ArchException{Rule, Path, Reason, Owner}`); the CLI (`RunAll`) and `TestArchitecture` (`ArchTestFailures`) both apply them, so a FAIL-level exception passes both |
 | RP-4 | `Config.BaselineFile` |
 | RP-5 | `Config.WiringModule` |
 | RP-6 | `Config.GeneratedDirs` |
@@ -100,7 +100,7 @@ prefix-with-slash-boundary is the one matching rule needed).
 | CA-02 framework-free-core | `CheckCA02` (scope: `domain`+`usecases` only — `utils` is already covered more strictly by CA-03; see Divergences). Go imports are never type-only, so a driver transaction type in a port signature is already an import edge and fails here (CA-27); nothing to tighten, unlike the TS/Python kits | `go test ./... -run 'TestArchitecture/CA-02'` |
 | CA-03 utils-at-the-bottom | `CheckCA03` | `go test ./... -run 'TestArchitecture/CA-03'` |
 | CA-04 ports-owned-inward | `CheckCA04` (mechanical subset only — `usecases` importing `infrastructure` directly; a strict subset of CA-01, so it always co-fires with it, same as the Python kit's own note) | `go test ./... -run 'TestArchitecture/CA-04'` |
-| CA-05 constructor-injection | `CheckCA05` (heuristic: a `NewX` func calling another local `NewX`-shaped func, explicit type args unwrapped so `NewBuf[T]()` counts; "constructs no collaborator" stays review, same as every kit) | `go test ./... -run 'TestArchitecture/CA-05'` |
+| CA-05 constructor-injection | `CheckCA05` (heuristic: a constructor (`New`/`NewX`) calling another local `New`/`NewX`-shaped func, explicit type args unwrapped so `NewBuf[T]()` counts; "constructs no collaborator" stays review, same as every kit) | `go test ./... -run 'TestArchitecture/CA-05'` |
 | CA-06 no-free-functions | `CheckCA06` (Go form below) | `go test ./... -run 'TestArchitecture/CA-06'` |
 | CA-07 providers-and-repositories | `CheckCA07` (settings import, third-party driver import, and a sibling repository: a file under `<RepositoriesDir>/<a>/` importing `<RepositoriesDir>/<b>/…`, b≠a → "repository `<a>` imports sibling repository `<b>`"; the `RepositoriesDir` root package is shared — neither side of a sibling pair, never flagged) | `go test ./... -run 'TestArchitecture/CA-07'` |
 | CA-08 config-as-values | `CheckCA08` | `go test ./... -run 'TestArchitecture/CA-08'` |
@@ -184,7 +184,10 @@ since a real `go.mod` is simpler than threading an override through the CLI, and
 ## CA-06 in Go form
 
 A package-level `func` outside `utils/` is legal ONLY as `main` (in `cmd/`) or a constructor
-matching `^New[A-Z]\w*$`. `init()` is FAIL **outside `cmd/`** — a boot-order surprise that also
+matching `^New([A-Z]\w*)?$` — bare `New` (Go convention: `pkg.New` when the package has one primary
+type) or `NewX`; `Newfoo`, `Newer`, `new`, `New_` do not match. The same name set drives CA-05 and
+the smell scan. A pure value-constructor file (typed log fields `log.String`, `log.Err`) takes one
+RP-3 exception scoped to that file (reason + owner), never a widened rule. `init()` is FAIL **outside `cmd/`** — a boot-order surprise that also
 undermines CA-15's two-phase boot if it lands in `bootstrap/` or a provider. A package-level `var`
 holding anything other than a sentinel `errors.New(...)`/`fmt.Errorf(...)` call is FAIL (mutable or
 non-trivial package state); `const` declarations are never scanned (Go's `const` is a compile-time
@@ -549,8 +552,8 @@ each failure mode plants one change in a temp copy).
 - **CA-04's "port-as-parameter-type" and DTO-mapping halves** — same as every kit: no cheap
   mechanical proof that a returned value is "a DTO, not a leaked domain entity" without a type
   checker resolving both types' declarations and comparing them structurally.
-- **CA-05's "constructs no collaborator" (general case)** — the heuristic only catches a `NewX`
-  calling another `NewX`; a constructor building a collaborator via a composite literal
+- **CA-05's "constructs no collaborator" (general case)** — the heuristic only catches a `New`/`NewX`
+  calling another `New`/`NewX`; a constructor building a collaborator via a composite literal
   (`&Thing{db: &Database{}}`) or a non-`NewX`-named helper is invisible to it. Flagged as review in
   every kit for the same reason: telling "a collaborator" from "a value" needs to know the field's
   role, not just its shape.

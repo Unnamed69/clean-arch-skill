@@ -142,7 +142,7 @@ Directory names are the contract: every check discovers code by ring directory
 
 ## CA-05 constructor-injection
 
-- **Rule:** every component is a class (Go: a struct with a `NewX` constructor) that receives every collaborator through its constructor and never constructs a collaborator itself.
+- **Rule:** every component is a class (Go: a struct with a `New` or `NewX` constructor) that receives every collaborator through its constructor and never constructs a collaborator itself.
 - **Why:** R1. Monkeypatch seams (`build_objects=…`, `fuse=…`, module-level factory names patched by tests) were how chat-v2 tested; constructor kwargs replaced all of them.
 - **Smell:** `SomeService()` inside a constructor or method; a module-level factory a test must patch; a class with no constructor that still has collaborators.
 - **Fix:** add the collaborator as a constructor parameter; the composition root builds it. Rule classes with no collaborators take tunables as constructor args with defaults. I/O providers: constructor stores config + injected client factory; `open()`/`aclose()` do the async work (no await in a constructor). Tolerated: a PRIVATE per-call state object built inside a method (chat-v2 `_BuildRun`, `_CallBudget`) — list it as a tolerated exception.
@@ -155,7 +155,8 @@ Directory names are the contract: every check discovers code by ring directory
 - **Why:** R3. chat-v2's `dependencies.py` was a set of module functions smuggling wiring past DI; a module-level `app = create_app()` forced a service locator.
 - **Smell:** module-level `def` outside `utils`; a package-level function taking a DB handle; module globals holding clients.
 - **Fix:** fold into the owning class as a method (public if tested/used outside, private otherwise); generic pure logic → `utils/<category>`.
-- **Tripwire:** AST — top-level function definitions outside `utils/`, generated dirs, and the entry point fail. Go: package-level `func` outside `utils` that is not `NewX`/`main` fails; package-level `var` holding a non-constant fails.
+- **Tripwire:** AST — top-level function definitions outside `utils/`, generated dirs, and the entry point fail. Go: package-level `func` outside `utils` that is not `New`/`NewX`/`main` fails; package-level `var` holding a non-constant fails.
+- **Go:** a constructor is `New` or `NewX` (Go convention: `pkg.New` when the package has one primary type, as in `log.New`); `Newfoo`, `Newer`, `New_` are free functions. A pure value-constructor file (a logger's typed fields `log.String`, `log.Err`) takes one RP-3 exception scoped to that single file, with reason and owner — never a widened rule.
 - **Scope:** all hand-written source.
 
 ## CA-07 providers-and-repositories
