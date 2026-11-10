@@ -63,6 +63,18 @@ func ArchTestFailures(c *Ctx, check func(*Ctx) []Finding) []Finding {
 	return fails
 }
 
+// StaleExceptions returns one RP-3 finding per c.Config.ArchExceptions entry that matches no
+// finding of any mechanical check (REVIEW findings count as matches). The arch test fails on
+// these, as the CLI reports them and the Python/TypeScript arch tests fail on them.
+func StaleExceptions(c *Ctx) []Finding {
+	var all []Finding
+	for _, fn := range MechanicalChecks {
+		all = append(all, fn(c)...)
+	}
+	_, stale := ApplyExceptions(all, c.Config.ArchExceptions)
+	return stale
+}
+
 // RunAll runs every mechanical check plus the RP-1/RP-5 meta-checks, in the layered pipeline
 // (mechanical checks -> meta-checks -> exceptions -> baseline -> dedupe). Used by both the CLI
 // and the self-test driver.

@@ -40,6 +40,11 @@ func TestArchitecture(t *testing.T) {
 			t.Errorf("%s %s:%d — %s", f.RuleID, f.Path, f.Line, f.What)
 		}
 	})
+	t.Run("RP-3", func(t *testing.T) {
+		for _, f := range StaleExceptions(c) {
+			t.Errorf("%s %s — %s (fix: %s)", f.RuleID, f.Path, f.What, f.Fix)
+		}
+	})
 	t.Run("RP-5", func(t *testing.T) {
 		for _, f := range CheckRP5WiringModule(c) {
 			t.Errorf("%s %s:%d — %s", f.RuleID, f.Path, f.Line, f.What)

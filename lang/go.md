@@ -56,7 +56,7 @@ RP-1…RP-6 and RP-8 live in ONE place: `DefaultConfig()` in `tools/archcheck/ch
 |---|---|
 | RP-1 | `Config.SrcRoot`, `Config.ArchRings`, `Config.IgnoredTopDirs` |
 | RP-2 | `Config.ThirdPartyAllow` (per ring: `[]ThirdPartyAllowEntry{Module, Reason, Owner}`) + `Config.ThirdPartyAllowEverywhere` (every ring incl. utils; default `github.com/google/uuid`; criteria in `references/enforcement-and-hooks.md`) |
-| RP-3 | `Config.ArchExceptions` (`[]ArchException{Rule, Path, Reason, Owner}`); the CLI (`RunAll`) and `TestArchitecture` (`ArchTestFailures`) both apply them, so a FAIL-level exception passes both |
+| RP-3 | `Config.ArchExceptions` (`[]ArchException{Rule, Path, Reason, Owner}`); the CLI (`RunAll`) and `TestArchitecture` (`ArchTestFailures`) both apply them, so a FAIL-level exception passes both; `TestArchitecture/RP-3` also fails on a stale exception (matches no finding), like the CLI and the other kits |
 | RP-4 | `Config.BaselineFile` |
 | RP-5 | `Config.WiringModule` |
 | RP-6 | `Config.GeneratedDirs` |

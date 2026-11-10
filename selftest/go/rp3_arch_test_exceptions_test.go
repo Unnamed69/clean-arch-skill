@@ -52,3 +52,35 @@ func TestRP3ArchTestExceptionForAnotherRuleHidesNothing(t *testing.T) {
 		t.Errorf("a CA-05 exception must not hide CA-06, got %v", findingTuples(fails))
 	}
 }
+
+func staleExceptions(t *testing.T, root string, exceptions []checks.ArchException) []checks.Finding {
+	t.Helper()
+	cfg := fixtureConfig()
+	cfg.ArchExceptions = exceptions
+	c, err := checks.NewCtx(root, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return checks.StaleExceptions(c)
+}
+
+func TestRP3StaleExceptionsReportsOnlyUnmatchedEntries(t *testing.T) {
+	root := twoFreeFunctions(t)
+	if got := staleExceptions(t, root, nil); len(got) != 0 {
+		t.Errorf("no exceptions must report nothing, got %v", findingTuples(got))
+	}
+	matching := checks.ArchException{Rule: "CA-06", Path: "domain/value_constructors.go", Reason: "r", Owner: "selftest"}
+	if got := staleExceptions(t, root, []checks.ArchException{matching}); len(got) != 0 {
+		t.Errorf("a matching exception is not stale, got %v", findingTuples(got))
+	}
+	noPath := checks.ArchException{Rule: "CA-06", Path: "domain/no_such_file.go", Reason: "r", Owner: "selftest"}
+	got := staleExceptions(t, root, []checks.ArchException{noPath})
+	if len(got) != 1 || got[0].RuleID != "RP-3" || got[0].Path != "domain/no_such_file.go" {
+		t.Errorf("path matching nothing must be stale, got %v", findingTuples(got))
+	}
+	wrongRule := checks.ArchException{Rule: "CA-05", Path: "domain/value_constructors.go", Reason: "r", Owner: "selftest"}
+	got = staleExceptions(t, root, []checks.ArchException{wrongRule})
+	if len(got) != 1 || got[0].RuleID != "RP-3" {
+		t.Errorf("right path but rule with no finding there must be stale, got %v", findingTuples(got))
+	}
+}
