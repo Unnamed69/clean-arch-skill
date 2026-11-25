@@ -15,7 +15,8 @@ bootstrap/
   http-container.ts           HttpContainer implements AppContainer
   cli-container-builder.ts    CliContainerBuilder implements ContainerBuilder<CliContainer>
   cli-container.ts            CliContainer implements AppContainer
-  flags-factory.ts            FlagsFactory: one feature's wiring, shared by both builders
+  factories/
+    flags-factory.ts          FlagsFactory: one feature's wiring, shared by both builders
 infrastructure/env.ts         HttpEnv, CliEnv: each validates only what its own graph reads
 interfaces/cli/               the CLI's commands (driving adapters, like http handlers)
 main-http.ts, main-cli.ts     one entry point per app
@@ -50,9 +51,10 @@ builder imports another builder or another app's container.
    existing builder and container to `<App>ContainerBuilder` / `<App>Container`, implementing it.
    Pure rename, behaviour frozen, one commit; every existing test still green.
 3. **Factories for the shared slice.** Move each feature's wiring that both apps use out of the
-   existing builder into `bootstrap/<feature>-factory.ts` (`<Feature>Factory`, constructor takes
+   existing builder into `bootstrap/factories/<feature>-factory.ts` (`<Feature>Factory`, constructor takes
    config records and collaborators, one method returns the interactors). The existing builder calls
-   it; its graph is unchanged. Done when the factory imports no builder and no container.
+   it; its graph is unchanged. A factory wires and never works (CA-15): no `await`, no closure that
+   calls two graph objects. Done when the factory imports no builder and no container.
 4. **The new app's settings record.** `<App>Env` in the settings module validates only step 1's
    settings, with its own defaults. Load it from an injected source so the parser is unit-testable:
    `<App>Env.load({ argv, processEnv, readFile })`. An env file is read only when a flag names it,
@@ -104,7 +106,7 @@ module that parses at import) is a CA-29 finding even when every test is green.
 
 ## Placement (CA-23)
 
-A second app adds kinds of file: rows for `bootstrap/*-factory.ts` (`*Factory`; before the
-catch-all `bootstrap/*.ts` row, since the first match wins), the new builder and container names in
-the bootstrap row, `main-*.ts`, and the new driving adapters (`interfaces/cli/*-command.ts`,
+A second app adds kinds of file: a row for `bootstrap/factories/*-factory.ts` (`*Factory`; the
+bootstrap root row never admits `*Factory`, so a factory left at the root fails it), the new builder
+and container names in the bootstrap row, `main-*.ts`, and the new driving adapters (`interfaces/cli/*-command.ts`,
 `*Command`). Each row lands with the first file of its kind, in the docs table and the manifest.

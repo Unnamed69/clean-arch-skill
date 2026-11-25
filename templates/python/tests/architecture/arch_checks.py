@@ -120,6 +120,9 @@ class Config:
     # RP-5: the wiring module CA-15 scans for `await`/`async` and remote-compile calls.
     wiring_module: str = "app/bootstrap/container_builder.py"
     bootstrap_dir: str = "bootstrap"
+    # CA-15: the feature-factory directory (relative to src_root) scanned like the wiring module.
+    # Feature factories live here, never at the bootstrap root. Absent dir = nothing to scan.
+    factories_dir: str = "bootstrap/factories"
 
     # RP-6: generated-code directories, exempt from every hand-written-code check, by directory.
     generated_dirs: list[str] = field(default_factory=list)
@@ -1160,24 +1163,39 @@ def check_ca_14(ctx: Ctx) -> list[Finding]:
 # =====================================================================================
 
 
+def _wiring_file_findings(ctx: Ctx, path: Path, fix: str) -> list[Finding]:
+    """CA-15 `await`/`async def` findings in one wiring file; `fix` is the finding's fix text."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return [
+        Finding(
+            "CA-15",
+            "composition-root-wires",
+            ctx.relpath(path),
+            node.lineno,
+            lines[node.lineno - 1].strip(),
+            fix,
+            symbol="wire" if path == ctx.repo_root / ctx.config.wiring_module else path.stem,
+        )
+        for node in ast.walk(ctx.tree(path))
+        if isinstance(node, ast.Await | ast.AsyncFunctionDef)
+    ]
+
+
 def check_ca_15(ctx: Ctx) -> list[Finding]:
     findings = []
     wiring_path = ctx.repo_root / ctx.config.wiring_module
     if wiring_path.is_file():
-        lines = wiring_path.read_text(encoding="utf-8").splitlines()
-        for node in ast.walk(ctx.tree(wiring_path)):
-            if isinstance(node, ast.Await | ast.AsyncFunctionDef):
-                findings.append(
-                    Finding(
-                        "CA-15",
-                        "composition-root-wires",
-                        ctx.relpath(wiring_path),
-                        node.lineno,
-                        lines[node.lineno - 1].strip(),
-                        "move the await to Container.start(); wire() constructs only",
-                        symbol="wire",
-                    )
-                )
+        findings += _wiring_file_findings(
+            ctx, wiring_path, "move the await to Container.start(); wire() constructs only"
+        )
+    factories_path = ctx.src_root / ctx.config.factories_dir
+    for path in sorted(factories_path.rglob("*.py")) if factories_path.is_dir() else []:
+        findings += _wiring_file_findings(
+            ctx,
+            path,
+            "a factory constructs only: move the await into an interactor (orchestration)"
+            " or Container.start() (lifecycle)",
+        )
     if ctx.config.remote_compile_names:
         bootstrap_path = ctx.src_root / ctx.config.bootstrap_dir
         for path in sorted(bootstrap_path.rglob("*.py")) if bootstrap_path.is_dir() else []:

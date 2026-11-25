@@ -77,6 +77,8 @@ MECHANICAL_FIXTURES = {
     "ca12_getattr_fallback": "CA-12",
     "ca13_nullable_collaborator": "CA-13",
     "ca15_wiring_await": "CA-15",
+    # A feature factory under bootstrap/factories/ is wiring split out of the builder: same ban.
+    "ca15_factory_await": "CA-15",
     "ca16_handler_imports_port": "CA-16",
     "ca17_while_true": "CA-17",
     "ca17_daemon_break_on_stop_flag": "CA-17",

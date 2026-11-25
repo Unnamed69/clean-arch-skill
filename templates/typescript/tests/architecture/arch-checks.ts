@@ -217,6 +217,9 @@ export interface Config {
   // RP-5: the wiring module CA-15 scans for `await`/`async`.
   wiringModule: string;
   bootstrapDir: string;
+  // CA-15: the feature-factory directory (relative to srcRoot) scanned like the wiring module.
+  // Feature factories live here, never at the bootstrap root. Absent dir = nothing to scan.
+  factoriesDir: string;
 
   // RP-6: generated-code directories, exempt from every hand-written-code check, by directory
   // (relative to srcRoot, POSIX separators).
@@ -310,6 +313,7 @@ export function defaultConfig(): Config {
     baselineFile: "arch-baseline.txt",
     wiringModule: "src/bootstrap/container-builder.ts",
     bootstrapDir: "bootstrap",
+    factoriesDir: "bootstrap/factories",
     generatedDirs: [],
     mechanismDirs: [],
     entrypoint: "src/main.ts",
@@ -1471,33 +1475,47 @@ function isAsyncFunctionLike(ts: TSModule, node: TSNode): node is
   return (node.modifiers ?? []).some((m) => m.kind === ts.SyntaxKind.AsyncKeyword);
 }
 
-export function checkCA15(ctx: Ctx): Finding[] {
+/** CA-15 `await`/`async` findings in one wiring file; `fix` and `symbol` go on each finding. */
+function wiringFileFindings(ctx: Ctx, file: string, fix: string, symbol: string): Finding[] {
   const ts = ctx.ts;
   const findings: Finding[] = [];
+  const sf = ctx.sourceFile(file);
+  const lines = sf.text.split("\n");
+  const visit = (node: TSNode): void => {
+    const isAwait = node.kind === ts.SyntaxKind.AwaitExpression;
+    const isAsyncFn = isAsyncFunctionLike(ts, node);
+    if (isAwait || isAsyncFn) {
+      const line = ctx.lineOf(node, sf);
+      findings.push(
+        makeFinding("CA-15", "composition-root-wires", ctx.relPath(file), line, lines[line - 1]?.trim() ?? "", fix, symbol),
+      );
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return findings;
+}
+
+export function checkCA15(ctx: Ctx): Finding[] {
+  const ts = ctx.ts;
+  let findings: Finding[] = [];
   const wiringPath = path.join(ctx.repoRoot, ctx.config.wiringModule);
   if (fs.existsSync(wiringPath)) {
-    const sf = ctx.sourceFile(wiringPath);
-    const lines = sf.text.split("\n");
-    const visit = (node: TSNode): void => {
-      const isAwait = node.kind === ts.SyntaxKind.AwaitExpression;
-      const isAsyncFn = isAsyncFunctionLike(ts, node);
-      if (isAwait || isAsyncFn) {
-        const line = ctx.lineOf(node, sf);
-        findings.push(
-          makeFinding(
-            "CA-15",
-            "composition-root-wires",
-            ctx.relPath(wiringPath),
-            line,
-            lines[line - 1]?.trim() ?? "",
-            "move the await to Container.start(); wire() constructs only",
-            "wire",
-          ),
-        );
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(sf);
+    findings = findings.concat(
+      wiringFileFindings(ctx, wiringPath, "move the await to Container.start(); wire() constructs only", "wire"),
+    );
+  }
+  const factoriesPrefix = `${ctx.config.factoriesDir}/`;
+  for (const file of ctx.files()) {
+    if (!toPosix(path.relative(ctx.srcRoot, file)).startsWith(factoriesPrefix)) continue;
+    findings = findings.concat(
+      wiringFileFindings(
+        ctx,
+        file,
+        "a factory constructs only: move the await into an interactor (orchestration) or Container.start() (lifecycle)",
+        stem(file),
+      ),
+    );
   }
 
   if (ctx.config.remoteCompileNames.length > 0) {

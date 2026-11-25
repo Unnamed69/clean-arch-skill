@@ -13,7 +13,7 @@ Go package names cannot contain `_` or `-`, so ring directory names are single l
 | Ring | Directory | Notes |
 |---|---|---|
 | utils | `internal/utils/` | stdlib only, one category per file |
-| domain | `internal/domain/entities/`, `internal/domain/identity/` | what stays true without this service (CA-20); no `rules/` grab-bag |
+| domain | `internal/domain/entities/`, `internal/domain/identity/`, `internal/domain/errors/` | what stays true without this service, with the guards that keep it valid (CA-20); no `rules/` grab-bag |
 | usecases | `internal/usecases/<feature>/`, `internal/usecases/<feature>/policies/`, `internal/usecases/ports/`, `internal/usecases/dto/` | a feature package holds only its interactors (verb-first `<Verb><Object>`, or `*Coordinator` for a stateful interactor with several entry methods); the pure policies (no IO) they compose live in its `policies` sub-package, named for their role noun (`*Renderer`, `*Fuser`, `*Rules`…) — CA-23 enforces the split; cross-cutting interactors at the root; ports own the records crossing them |
 | interfaces | `internal/interfaces/http/handlers/` (or `cli/`, `grpc/`…), `internal/interfaces/scheduling/` (triggers: `<Thing>Timer`/`<Thing>Consumer`) | sibling of infrastructure; every driving adapter, triggers included (CA-17) |
 | infrastructure | `internal/infrastructure/providers/`, `internal/infrastructure/repositories/`, generated dirs, declared mechanism dirs, the settings file | sibling of interfaces; nothing else lives here (CA-22) |
@@ -32,6 +32,8 @@ from every hand-written check (CA-19 covers it a different way: the compiler, si
 | Constructor DI | `func NewX(deps...) *X`, or bare `New` when the package has one primary type (`log.New`); a small value type by value; fields **unexported** |
 | Port (interface) | an `interface` declared in `usecases/ports/<name>.go`. Go idiom prefers **consumer-side** interfaces (declared next to the code that calls them, not next to the implementation) — ports living in `usecases/ports` already ARE the consumer side, so this is consistent with, not a deviation from, normal Go style |
 | Named immutable record | a struct returned **by value**, unexported-or-plain fields, no tuple-ish multi-return beyond `(T, error)` |
+| Entity behaviour (CA-20) | a method on the entity struct, value receiver (`func (v CourseVersion) IsRetired() bool`, `func (v CourseVersion) AssertOpen() error`); a value object is a struct with unexported fields built by `NewX(...) (X, error)`, which checks the invariant. Never a `usecases/*/policies` type other features import |
+| Domain error (CA-20) | `internal/domain/errors/`: a typed error (`type VersionRetiredError struct{ VersionID string }` with `Error() string`), not a package-level `errors.New` var (CA-06 Go form bans a non-constant package `var`); no HTTP status; the handler maps it with `errors.As` (`409`) |
 | CA-11 Go form | a port method returns at most `(T, error)`, or `T`, or `error` alone — more than one non-error result fails |
 | Null Object | a zero-size struct (`type NoX struct{}`) implementing the port, declared beside it |
 | Lifecycle pair | `Open(ctx context.Context) error` / `Close(ctx context.Context) error` on every provider; a no-op `Open` if the client is lazy |
@@ -115,7 +117,7 @@ prefix-with-slash-boundary is the one matching rule needed).
 | CA-17 triggers-outside-use-cases | `CheckCA17` (Go form below) | `go test ./... -run 'TestArchitecture/CA-17'` |
 | CA-18 queries-outside-code (recommended) | `CheckCA18` — returns `nil` (n/a, never FAIL) unless `Config.QueriesDir` is set | `go test ./... -run 'TestArchitecture/CA-18'` |
 | CA-19 support-helpers-typechecked (recommended) | not a separate check — `go vet ./...` + `go build ./...` (which includes `internal/testsupport`, imported by the tests in `internal/usecases/<feature>` and `internal/bootstrap`) already fails on a fake's constructor-arity drift, since Go's compiler enforces argument counts/types at every call site, including test files | `go build ./... && go vet ./...` |
-| CA-20 domain-holds-enterprise-knowledge | review — list domain classes with their consumers | (no check function) |
+| CA-20 domain-holds-enterprise-knowledge | review, both directions — (1) list domain classes with their consumers: a class consumed by one feature only is a finding; (2) list `usecases/*/policies` classes imported by three or more features whose inputs are domain types only: a candidate entity rule (no check function, no cheap mechanical proof) | (no check function) |
 | CA-21 adapters-take-data-not-policy | `CheckCA21` (Go form below) | `go test ./... -run 'TestArchitecture/CA-21'` |
 | CA-22 infrastructure-holds-only-adapters | `CheckCA22` (Go form below) | `go test ./... -run 'TestArchitecture/CA-22'` |
 | CA-23 placement-manifest | `CheckCA23` (Go form below) — returns `nil` (N/A, never FAIL) unless `Config.Placements` is set; kit default empty, the template's `archcheck.json` fills it, so `init` starts adopted | `go test ./... -run 'TestArchitecture/CA-23'` |
@@ -281,9 +283,12 @@ The wiring module (`Config.WiringModule`, default `internal/bootstrap/wire.go`) 
   ban everywhere)
 - a `go` statement (goroutine) anywhere in the file
 
-Scope is the ONE file named by `Config.WiringModule`, not the whole `bootstrap/` ring — `Server.Run`
-(also in `bootstrap/`) legitimately spawns a goroutine to serve HTTP while the main goroutine
-watches `ctx.Done()`, and flagging that would be a false positive on the template's OWN code.
+Scope is the file named by `Config.WiringModule` plus every file under `Config.FactoriesDir`
+(default `bootstrap/factories`, relative to `SrcRoot`) — a feature factory is the builder split by
+feature, so a `net.Dial` in a factory method fails like one in `Wire()`. Not the whole `bootstrap/`
+ring: `Server.Run` (also in `bootstrap/`) legitimately spawns a goroutine to serve HTTP while the
+main goroutine watches `ctx.Done()`, and flagging that would be a false positive on the template's
+OWN code.
 
 ## CA-17 Go form
 

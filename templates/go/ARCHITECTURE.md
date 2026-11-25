@@ -9,11 +9,11 @@ Transitional items and debt: [docs/exec-plans/tech-debt-tracker.md](docs/exec-pl
 | Ring | Directory | Holds | May import |
 |---|---|---|---|
 | utils | `internal/utils/` | pure generic helpers and generic control flow (`saga`), one category per file | stdlib, `github.com/google/uuid` (everywhere list) |
-| domain | `internal/domain/` | entities, value objects | stdlib, utils, everywhere list |
+| domain | `internal/domain/` | entities and value objects with the guards that keep them valid; domain errors (`errors/`) | stdlib, utils, everywhere list |
 | usecases | `internal/usecases/` | interactors in `<feature>/`; the pure policies they compose in `<feature>/policies/`; `ports/` (interfaces + records); `dto/` | domain, utils, everywhere list |
 | interfaces | `internal/interfaces/` | HTTP handlers (`http/handlers/`) | usecases (not ports), domain, utils, stdlib `net/http` |
 | infrastructure | `internal/infrastructure/` | `providers/`, `repositories/`, the settings file `settings.go` — nothing else | usecase ports/dto/errors/config, domain, utils; SDKs in providers only |
-| bootstrap | `internal/bootstrap/` | `ContainerBuilder.Wire()`, `Container` (Start/Close), `Server` | everything |
+| bootstrap | `internal/bootstrap/` | `ContainerBuilder.Wire()`, `Container` (Start/Close), `Server`; feature factories, when wiring is split by feature, in `bootstrap/factories/` | everything |
 | main | `cmd/app/main.go` | load settings once, run Server | bootstrap, settings |
 
 Ports live in `internal/usecases/ports/`. Null Objects live beside their port. Test fakes live in
@@ -71,7 +71,7 @@ the write set (CA-27); one store with writes that depend on reads inside the tra
 | CA-17 triggers-outside-use-cases | loops that wait on the clock are triggers in `interfaces/<trigger>/` (`<Thing>Timer`), call inward; a `break` does not exempt |
 | CA-18 queries-outside-code | N/A (no SQL) |
 | CA-19 support-helpers-typechecked | the compiler: `go build ./... && go vet ./...` (`internal/testsupport/` included) |
-| CA-20 domain-holds-enterprise-knowledge | domain = entities, value objects, id spellings; pipeline policy lives in `usecases/<feature>/policies/` |
+| CA-20 domain-holds-enterprise-knowledge | domain = entities and value objects with the guards for their own invariants, domain errors, id spellings; pipeline policy lives in `usecases/<feature>/policies/` |
 | CA-21 adapters-take-data-not-policy | providers/repositories import only use-case ports/dto/errors/config; the interactor passes WHAT, the adapter decides HOW |
 | CA-22 infrastructure-holds-only-adapters | infrastructure holds only `providers/`, `repositories/`, generated code, declared mechanism dirs and settings; nothing loose at its root |
 | CA-23 placement-manifest | every source file matches one placement row (glob → role → type-name pattern); no `*Driver`/`*Scheduler` types; no dead rows |

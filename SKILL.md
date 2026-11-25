@@ -68,7 +68,7 @@ A second runnable app (operator CLI, queue worker, Lambda, cron job) beside an e
 mode: follow `references/multiple-apps.md` steps 1 → 8 before writing a file (CA-29).
 
 Done when: each app has its own builder, container, settings record and entry point; the shared
-wiring sits in feature factories; the real-process test of the new entry point is green from outside
+wiring sits in feature factories under `bootstrap/factories/`; the real-process test of the new entry point is green from outside
 the repo.
 
 ## Hook / CI install — separate, opt-in, every mode

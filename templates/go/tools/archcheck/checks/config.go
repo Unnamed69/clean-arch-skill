@@ -88,6 +88,10 @@ type Config struct {
 	// goroutines, relative to the repo root.
 	WiringModule string `json:"wiring_module"`
 
+	// CA-15: the feature-factory directory (relative to SrcRoot) scanned like the wiring module.
+	// Feature factories live here, never at the bootstrap root. Absent dir = nothing to scan.
+	FactoriesDir string `json:"factories_dir"`
+
 	// RP-6: generated-code directories (relative to SrcRoot), exempt from every hand-written
 	// check.
 	GeneratedDirs []string `json:"generated_dirs"`
@@ -174,6 +178,7 @@ func DefaultConfig() Config {
 		ArchExceptions:  nil,
 		BaselineFile:    "arch-baseline.txt",
 		WiringModule:    "internal/bootstrap/wire.go",
+		FactoriesDir:    "bootstrap/factories",
 		GeneratedDirs:   []string{},
 		MechanismDirs:   []string{},
 		ProvidersDir:    "infrastructure/providers",
