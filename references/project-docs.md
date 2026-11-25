@@ -177,7 +177,7 @@ Transitional items and debt: [docs/exec-plans/tech-debt-tracker.md](docs/exec-pl
 | Ring | Directory | Holds | May import |
 |---|---|---|---|
 | utils | `<src>/utils/` | pure generic helpers and generic control flow (`saga`), one category per file | stdlib |
-| domain | `<src>/domain/` | entities, rules | stdlib, utils<, allowed libs> |
+| domain | `<src>/domain/` | entities, value objects and the guards that keep them valid, domain errors | stdlib, utils<, allowed libs> |
 | use_cases | `<src>/use_cases/` | interactors in `<feature>/`; the pure policies they compose in `<feature>/policies/`; `ports/` (interfaces + records); `dto/`; `config`; `errors` | domain, utils |
 | interfaces | `<src>/interfaces/` | handlers, guards, error mappers; `<trigger>/` (e.g. `scheduling/`): timers / queue consumers calling inward | use_cases (not ports), domain, utils, <web framework> |
 | infrastructure | `<src>/infrastructure/` | `providers/`, `repositories/`, `<generated>/`, `<mechanism dirs>/`, the settings module — nothing else | use_cases, domain, utils; SDKs in providers only |
@@ -229,12 +229,12 @@ the write set (CA-27); one store with writes that depend on reads inside the tra
 | CA-12 read-ports-directly | no literal-name reflective reads of owned ports |
 | CA-13 null-object-not-null | no nullable collaborators; Null Object + one branch in wire() |
 | CA-14 probe-through-ports | composition root: lifecycle only, questions via ports |
-| CA-15 composition-root-wires | wire() opens nothing; Container.start() opens; aclose() reverses |
+| CA-15 composition-root-wires | wire() opens nothing; Container.start() opens; aclose() reverses; feature factories (`bootstrap/factories/`) wire too |
 | CA-16 handlers-take-interactors | handlers never import ports |
 | CA-17 triggers-outside-use-cases | loops that wait on the clock are triggers in `interfaces/<trigger>/` (`<Thing>Timer`), call inward; a `break` does not exempt |
 | <CA-18 queries-outside-code> | <SQL only in `<queries dir>`, compiled by `<generator>`> |
 | <CA-19 support-helpers-typechecked> | <`<support dir>` type-checked in the unit suite> |
-| CA-20 domain-holds-enterprise-knowledge | domain = entities, value objects, id spellings; pipeline policy lives in `use_cases/<feature>/policies/` |
+| CA-20 domain-holds-enterprise-knowledge | domain = entities and value objects with the guards for their own invariants, domain errors, id spellings; pipeline policy lives in `use_cases/<feature>/policies/` |
 | CA-21 adapters-take-data-not-policy | providers/repositories import only use-case ports/dto/errors/config; the interactor passes WHAT, the adapter decides HOW |
 | CA-22 infrastructure-holds-only-adapters | infrastructure holds only `providers/`, `repositories/`, generated code, declared mechanism dirs and settings; nothing loose at its root; a mechanism is stdlib-only (+ everywhere list), imports nothing first-party but `utils/`, and is composed by repositories only |
 | CA-23 placement-manifest | every source file matches one placement row (glob → role → type-name pattern); no `*Driver`/`*Scheduler` types; no dead rows |
@@ -243,7 +243,7 @@ the write set (CA-27); one store with writes that depend on reads inside the tra
 | CA-26 function-examples | every function and method's doc ends with an example: the call (args + kwargs) and its sample return; pure ones run, impure ones are marked skipped |
 | CA-27 atomic-write-sets | one store's write set = one port method; the adapter owns the transaction; no session crosses a port; conflicts → `use_cases/errors`, retried by the interactor |
 | CA-28 sagas-span-stores | work across stores/services = a saga on `SagaRunner`: compensatable → pivot → retryable; idempotent keyed steps; pending status; reconciliation when half-done state matters |
-| CA-29 one-composition-root-per-app | each app (server, CLI, worker) has its own builder, container, settings record and entry point; shared wiring in `<Feature>Factory`; builders never import each other |
+| CA-29 one-composition-root-per-app | each app (server, CLI, worker) has its own builder, container, settings record and entry point; shared wiring in `<Feature>Factory` under `bootstrap/factories/`; builders never import each other |
 
 Full text, incidents and exemptions: the `clean-arch` skill, `references/rules.md`.
 

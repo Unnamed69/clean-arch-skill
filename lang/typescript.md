@@ -10,7 +10,7 @@ Root is `src/` (ESM, `"type": "module"`). Filenames are kebab-case.
 | Ring | Directory | Notes |
 |---|---|---|
 | utils | `src/utils/` | no project imports, one category per file |
-| domain | `src/domain/entities/`, `src/domain/identity/` | what stays true without this service (CA-20); no `rules/` grab-bag |
+| domain | `src/domain/entities/`, `src/domain/identity/`, `src/domain/errors/` | what stays true without this service, with the guards that keep it valid (CA-20); no `rules/` grab-bag |
 | use-cases | `src/use-cases/<feature>/`, `src/use-cases/ports/`, `src/use-cases/dto/` | `<feature>/*.ts` holds interactors only (verb-first `<Verb><Object>`, e.g. `CreateGreeting`); `<feature>/policies/*.ts` holds the pure policies they compose (no IO, role-noun names, e.g. `GreetingRenderer`); cross-cutting interactors at the root; ports own the records crossing them |
 | interfaces | `src/interfaces/http/handlers/` (or `cli/`, `grpc/`…) | sibling of infrastructure |
 | infrastructure | `src/infrastructure/providers/`, `src/infrastructure/repositories/` | sibling of interfaces |
@@ -31,6 +31,8 @@ proves the same for a `policies/` module three levels deep (§CA-21).
 |---|---|
 | Port (interface) | a plain `interface` in `use-cases/ports/<name>.ts` — TS interfaces are structurally checked, no `@runtime_checkable` equivalent needed |
 | Named immutable record | a `readonly` `interface`/`type` beside the port/DTO it belongs to — **not** a class. Chosen over "class with readonly fields" because TS interfaces are pure compile-time shape with zero runtime cost or CA-05 question to ask; a class would need either a constructor (ceremony for a value with no behaviour) or to dodge CA-05 by holding zero fields, which is more surprising than "records are never classes." |
+| Entity behaviour (CA-20) | the record stays a `readonly` interface; a rule true of that data is a class in the SAME `domain/entities/<entity>.ts` module: a value object that checks its invariant in its constructor (`new AnswerKey(type, answers).isUnpassable()`), or a stateless rule class over the record (`class VersionRetirement { isRetired(v: CourseVersion): boolean; assertOpen(v: CourseVersion): void }`). A class, never a free function (CA-06); never a `use-cases/*/policies/` class other features import |
+| Domain error (CA-20) | `src/domain/errors/<name>-error.ts`: `class VersionRetiredError extends DomainError` (base in `domain/errors/domain-error.ts`, `extends Error`), no HTTP status or code; the handler maps it to the transport (`409`) |
 | Null Object | a class implementing the port, declared in the SAME module as the port, returning the EMPTY value from every method. Needs no constructor (zero fields) unless it has genuine tunables. |
 | Lifecycle pair | `open(): Promise<void>` / `close(): Promise<void>` on every provider (an `interface Lifecycle { open(); close(); }` in `bootstrap/container.ts`); a no-op `open()` if the client is lazy |
 | Settings | a class whose constructor parses `process.env` once through a `zod` schema into `readonly` fields (`new Env()`), read ONLY in `infrastructure/` (top level, not inside `providers/`/`repositories/` specifically), `bootstrap/`, and `main.ts`. A bare `loadEnv()` FUNCTION is not used — it would be a free function outside `utils/`, i.e. a CA-06 violation; wrapping the same parse in a constructor sidesteps that for free. |
@@ -103,7 +105,7 @@ list. Criteria for what belongs on this list: `references/enforcement-and-hooks.
 | CA-17 triggers-outside-use-cases | `checkCA17` (TS form below) | `npx vitest run tests/architecture -t CA-17` |
 | CA-18 queries-outside-code (recommended) | `checkCA18` — returns `null` (n/a, never FAIL) unless `Config.queriesDir` is set | `npx vitest run tests/architecture -t CA-18` |
 | CA-19 support-helpers-typechecked (recommended) | not a separate check — `tsconfig.json` includes `tests/`, so `npm run typecheck` (`tsc --noEmit`) already fails on a support helper's signature drift. The compiler covers it, per `rules.md`'s own note for Go/TS. | `npm run typecheck` |
-| CA-20 domain-holds-enterprise-knowledge | review — list domain classes with their consumers (no check function) | — |
+| CA-20 domain-holds-enterprise-knowledge | review, both directions — (1) list domain classes with their consumers: a class consumed by one feature only is a finding; (2) list `use-cases/*/policies/` classes imported by three or more features whose inputs are domain types only: a candidate entity rule (no check function, no cheap mechanical proof) | — |
 | CA-21 adapters-take-data-not-policy | `checkCA21` (TS form below) | `npx vitest run tests/architecture -t CA-21` |
 | CA-22 infrastructure-holds-only-adapters | `checkCA22` (TS form below) | `npx vitest run tests/architecture -t CA-22` |
 | CA-23 placement-manifest | `checkCA23` (TS form below) — returns `null` (n/a, never FAIL) when `Config.placements` is empty | `npx vitest run tests/architecture -t CA-23` |
@@ -249,8 +251,11 @@ legal, matching Python's "value vs. collaborator" line.
 
 No `await` and no `async` function/method/arrow ANYWHERE in the wiring module file (not just
 inside `wire()` itself — same as Python's whole-module scan, since a stray `async` helper method
-elsewhere in the composition-root class is just as much a smell). Detected via
-`ts.SyntaxKind.AwaitExpression` and an `AsyncKeyword` modifier on any function-shaped node.
+elsewhere in the composition-root class is just as much a smell), nor in any file under
+`config.factoriesDir` (default `bootstrap/factories`): a feature factory is the builder split by
+feature, so `current: async () => await source.read()` handed out by a factory fails like the same
+line in `wire()`. Detected via `ts.SyntaxKind.AwaitExpression` and an `AsyncKeyword` modifier on
+any function-shaped node. `container.ts` and `server.ts` stay out of scope: they await by design.
 
 ## CA-17 in TypeScript form
 

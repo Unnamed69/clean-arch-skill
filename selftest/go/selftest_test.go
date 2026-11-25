@@ -87,8 +87,10 @@ var mechanicalFixtures = map[string]string{
 	"ca13_nil_check_receiver":       "CA-13",
 	"ca14_bootstrap_calls_survivor": "CA-14",
 	"ca15_wiring_dials":             "CA-15",
-	"ca16_handler_imports_port":     "CA-16",
-	"ca17_infinite_loop":            "CA-17",
+	// A feature factory under bootstrap/factories/ is wiring split out of the builder: same ban.
+	"ca15_factory_dials":        "CA-15",
+	"ca16_handler_imports_port": "CA-16",
+	"ca17_infinite_loop":        "CA-17",
 	// A daemon that breaks on a stop flag is still a daemon (rules.md CA-17 Tripwire): the
 	// earlier check exempted any loop with its own break, letting this exact shape through. The
 	// violation lives two levels under usecases/ (internal/usecases/daemon/) to also prove the
