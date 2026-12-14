@@ -19,6 +19,11 @@ just needs the two `Config` fields set once.
 | bootstrap | `app/bootstrap/` | `wire()` + `Container` + `Server` |
 | main | `app/main.py` | entry point; the one free-function exemption besides `utils/` |
 
+Outside the rings (`references/rules.md` §Scope): the checks scan `src_root` (`app/`) only. A tool
+that runs no use case of the core — a migration runner (`migrations/`, `alembic/`), a generator or
+a one-off script under `scripts/` — is an outsider: it imports the libraries it needs directly and
+gets no port, provider, builder or placement row.
+
 ## Idiom mapping
 
 | Concept | Python spelling |

@@ -17,6 +17,11 @@ Root is `src/` (ESM, `"type": "module"`). Filenames are kebab-case.
 | bootstrap | `src/bootstrap/` | `wire()` + `Container` + `Server` |
 | main | `src/main.ts` | entry point; the one free-function exemption besides `utils/` |
 
+Outside the rings (`references/rules.md` §Scope): the checks scan `srcRoot` (`src/`) only. A tool
+that runs no use case of the core — a migration runner (`migrations/`), a generator or a one-off
+script under `scripts/` — is an outsider: it imports the libraries it needs directly and gets no
+port, provider, builder or placement row.
+
 Ring classification (`Ctx.ringOfPath`) reads only the FIRST path segment under `srcRoot` and
 matches it against `Config.archRings[ring].path`'s own first segment — a feature folder nested
 arbitrarily deep under `use-cases/` (`use-cases/greetings/create-greeting.ts`,

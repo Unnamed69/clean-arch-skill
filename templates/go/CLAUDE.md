@@ -1,6 +1,6 @@
 # greeting service — agent rules (mandatory)
 
-Go service, Clean-Architecture rings. Source of truth: [ARCHITECTURE.md](ARCHITECTURE.md) (rings, "Where does new code go", registration points); map: [AGENTS.md](AGENTS.md). Rule ids `CA-xx` come from the `clean-arch` skill.
+Go service, Clean-Architecture rings. Source of truth: [ARCHITECTURE.md](ARCHITECTURE.md) (rings, "Where does new code go", registration points); map: [AGENTS.md](AGENTS.md). Rule ids `CA-xx` come from the `clean-arch` skill. The rings govern `internal/` only: a tool outside it that runs no use case (a migrator, a generator, a script) calls its libraries directly, with no port, provider or placement row (ARCHITECTURE.md "Outside the source root").
 
 ## Ring map (imports point inward only)
 - `internal/utils/` (0, stdlib) → `internal/domain/` (1) → `internal/usecases/` (2: `<feature>/` interactors, `<feature>/policies/` pure policies, `ports/`, `dto/`)

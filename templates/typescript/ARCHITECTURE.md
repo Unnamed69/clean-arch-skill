@@ -42,6 +42,17 @@ One row per KIND of file. It mirrors `PROJECT_PLACEMENTS` in `tests/architecture
 
 No row fits → STOP and ask. Never park a file at a package root and never widen a row.
 
+### Outside the source root
+
+The rings and the manifest cover `src/` only (the skill's `rules.md` §Scope). A tool that runs no use
+case of the core (a schema migrator, a generator, a one-off script) calls its libraries directly:
+no port, interactor, provider or placement row. One row per kind; work that needs a rule the core
+owns goes in the rings instead.
+
+| Path | Holds | Notes |
+|---|---|---|
+| `src/main.ts` | the entry point: load settings once, wire, run | thin: the work is in the rings |
+
 Writes that must succeed together: one store with the write set known up front → a port method named for
 the write set (CA-27); one store with writes that depend on reads inside the transaction → a
 `<Work>UnitOfWork` port; several stores, or a store plus an outside service → a saga interactor on
