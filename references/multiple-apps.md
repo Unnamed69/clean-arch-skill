@@ -6,6 +6,20 @@ The rule is CA-29 (`references/rules.md`); this file is the order of work, the f
 tests and the traps. Spellings below are TypeScript; Python and Go use the same names in their idiom
 (`lang/<lang>.md` §Idiom mapping).
 
+## First: is it an app or an outsider?
+
+This file is for an **app**: a process that runs the service's use cases behind another transport.
+A tool that runs none of them is an outsider (`references/rules.md` §Scope) and none of the steps
+below apply to it: no builder, no container, no settings record, no `interfaces/cli/` command.
+
+| The new process | It is | Do |
+|---|---|---|
+| an operator CLI whose commands call the core's interactors (retry an event, remap an account) | an app | the steps below |
+| a queue worker, a cron job, a Lambda running the core's use cases | an app | the steps below |
+| a schema migrator: open the database, run the migration library, exit | an outsider | one entry file that calls the library (`cmd/migrate/main.go`) |
+| a code generator, a one-off backfill or export with no rule the core owns | an outsider | a direct script |
+| a data copy that needs a mapping or a validation the core already holds | an app for that part | keep the rule in the core and call it; never copy it into the tool |
+
 ## Target shape
 
 ```

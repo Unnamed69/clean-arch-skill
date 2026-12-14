@@ -12,9 +12,10 @@ Three modes: `init`, `refactor`, `audit`. Rules are defined once in `references/
 
 1. Detect language at the target root: `pyproject.toml`/`setup.py` → python; `tsconfig.json` or `package.json` with TS deps → typescript; `go.mod` → go. Several, or a monorepo → ask which service directory, one at a time.
 2. Read `lang/<lang>.md`. It supplies: ring directory names, idiom mapping (port interface, named immutable record, Null Object, lifecycle pair), the §Checks table (rule id → tool/test → command), the arch test command, the init mutation check, hook commands, and the docs check (§Docs check).
-3. Read `references/rules.md` layer map + severity table.
+3. Read `references/rules.md` layer map, §Scope and severity table.
+4. Sort the work by §Scope before designing anything: the rules govern the source root (py `app/`, ts `src/`, go `internal/`) only. A tool that needs no use case or domain rule of the core (a schema migrator under `cmd/`, a generator, a one-off script) is an outsider: write it directly against its libraries, with no port, interactor, provider, composition root or placement row.
 
-Done when: language fixed, lang file and rulebook read.
+Done when: language fixed, lang file and rulebook read, each piece of work sorted as core or outsider.
 
 ## Mode: init
 
@@ -64,6 +65,10 @@ Done when: every rule id in `rules.md` was checked or explicitly marked n/a with
 
 ## Adding an app
 
+First decide it is an app: a process that runs the service's use cases behind another transport.
+A tool that runs none (it applies migrations, generates files, copies a table) is an outsider
+(`references/rules.md` §Scope): write it directly and skip this section.
+
 A second runnable app (operator CLI, queue worker, Lambda, cron job) beside an existing one, in any
 mode: follow `references/multiple-apps.md` steps 1 → 8 before writing a file (CA-29).
 
@@ -87,3 +92,4 @@ Done when: decision recorded (including "tests only").
 - Keep rule text in `references/rules.md` only; project docs carry ids + one line. One fact, one home in the project docs too: link, don't copy.
 - The docs check is not a CA rule: no rule id, no baseline. Doc-gardening (drift between docs and code) is a manual pass with `templates/commands/doc-gardening.md`, not CI.
 - Behaviour changes found during a refactor go in the plan as numbered deviations, not silently into a refactor commit.
+- Layers are for the core's business rules, not for their own sake. Before proposing a layered design, name what each new type does beyond calling the next one; when most are pass-throughs, or the code is an outsider (§Scope), propose the direct version first.

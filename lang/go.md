@@ -20,6 +20,12 @@ Go package names cannot contain `_` or `-`, so ring directory names are single l
 | bootstrap | `internal/bootstrap/` | `wire.go` (`ContainerBuilder.Wire()`) + `Container` (`Start`/`Close`) + `Server` |
 | main | `cmd/<app>/main.go` | entry point; the one free-function exemption besides `utils/` and constructors |
 
+Outside the rings (`references/rules.md` §Scope): the checks scan `SrcRoot` (`internal/`) only. A
+tool that runs no use case of the core — `cmd/migrate/main.go` calling the migration library, a
+generator under `tools/`, the `migrations/` SQL files — is an outsider: it imports the libraries it
+needs directly and gets no port, provider, builder or placement row. `cmd/<app>/main.go` of an app
+that runs the core's use cases stays the thin entry point of the table above.
+
 Test-only fakes live in `internal/testsupport/` — not a ring, `IgnoredTopDirs` in Config, exempt
 from every hand-written check (CA-19 covers it a different way: the compiler, since
 `internal/testsupport` is built as part of `go build ./...`/`go test ./...`).

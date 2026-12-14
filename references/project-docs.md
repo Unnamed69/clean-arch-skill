@@ -118,7 +118,7 @@ each new rule, and finalises it at step 7 (`references/refactor-playbook.md`).
 ```markdown
 # <service> — agent rules (mandatory)
 
-<Language> service, Clean-Architecture rings. Source of truth: [ARCHITECTURE.md](ARCHITECTURE.md) (rings, "Where does new code go", registration points); map: [AGENTS.md](AGENTS.md). Rule ids `CA-xx` come from the `clean-arch` skill. <Bug shapes: [<lessons file>](<lessons file>).>
+<Language> service, Clean-Architecture rings. Source of truth: [ARCHITECTURE.md](ARCHITECTURE.md) (rings, "Where does new code go", registration points); map: [AGENTS.md](AGENTS.md). Rule ids `CA-xx` come from the `clean-arch` skill. <Bug shapes: [<lessons file>](<lessons file>).> The rings govern `<src>/` only: a tool outside it that runs no use case (a migrator, a generator, a script) calls its libraries directly, with no port, provider or placement row (ARCHITECTURE.md "Outside the source root").
 
 ## Ring map (imports point inward only)
 - `<src>/utils/` (0, stdlib) → `<src>/domain/` (1) → `<src>/use_cases/` (2: `<feature>/` interactors, `<feature>/policies/` pure policies, `ports/`, `dto/`, `config`, `errors`)
@@ -205,6 +205,18 @@ One row per KIND of file. It mirrors the `placements` manifest (CA-23) row for r
 | <…> | <…> | <…> |
 
 No row fits → STOP and ask. Never park a file at a package root and never widen a row.
+
+### Outside the source root
+
+The rings and the manifest cover `<src>/` only (the skill's `rules.md` §Scope). A tool that runs no
+use case of the core calls its libraries directly: no port, interactor, provider or placement row.
+One row per kind; work that needs a rule the core owns goes in the rings instead.
+
+| Path | Holds | Notes |
+|---|---|---|
+| `<entry file>` | the app's entry point: load settings once, wire, run | thin: the work is in the rings |
+| <`<migrator entry file>`> | <applies the migrations with `<migration library>`, then exits> | <an outsider: calls the library directly> |
+| <`migrations/`, `scripts/`, `tools/<name>/`> | <…> | <…> |
 
 Writes that must succeed together: one store with the write set known up front → a port method named for
 the write set (CA-27); one store with writes that depend on reads inside the transaction → a

@@ -25,7 +25,8 @@ clean-architecture refactor: its learner tracking (commit `12335ad9`, two Mongo 
 transaction per write set behind a port) gives CA-27 and the CA-02 type-only tightening; its checkout
 fulfilment (two store writes and a mail, each failure logged and the next step run anyway) gives CA-28
 and the `utils/saga` runner; its operator CLI (PR #1273, steps X.1–X.5, fixed by `dbae62ac` and
-`29d9752f`) gives CA-29 and `references/multiple-apps.md`.
+`29d9752f`) gives CA-29 and `references/multiple-apps.md`. `U` also marks the ticket-sync scope
+decision (2026-12-14): §Scope.
 
 ## Layer map (rings)
 
@@ -59,6 +60,47 @@ main             entry point, one per app: build that app's settings once, wire,
 
 Directory names are the contract: every check discovers code by ring directory
 (`references/enforcement-and-hooks.md` §Convention over registration).
+
+## Scope: the core source only
+
+The rings, and every rule below, govern the **source root** and nothing else: Python `app/`,
+TypeScript `src/`, Go `internal/`. That is where the service's business rules live, and keeping
+those rules independent of frameworks and I/O is what the layers are for.
+
+Code outside the source root that needs none of those rules is an **outsider**: a schema migrator
+(`cmd/migrate`), a code generator (`tools/`), a one-off or operational script (`scripts/`),
+migration files, build and CI files. An outsider calls the libraries it needs directly and stays
+as simple as its job. It gets no port, interactor, provider, repository, composition root or
+placement row, and nothing is added to the source root on its behalf.
+
+- **The test:** does this code need a use case or a domain rule the core owns?
+  - No: it is an outsider. Write the direct version (`cmd/migrate/main.go` calls the migration
+    library itself).
+  - Yes: it is an app of the service behind another transport (an operator CLI that runs admin
+    use cases, a queue worker, a cron job). Its work goes in the rings, its entry point stays
+    thin, and CA-29 with `references/multiple-apps.md` applies.
+- **Location is the usual signal, not the test.** The entry point of an app (`cmd/api/main.go`,
+  `src/main.ts`) also sits outside the rings, and it still only loads settings, wires and runs.
+- **An outsider that grows business rules has become an app.** When a script starts repeating a
+  validation, a mapping or an invariant the core also holds, move that rule into the core and let
+  the tool call it; never keep two copies.
+- **Imports go one way.** An outsider may import from the source root (settings, utils, a domain
+  type). The source root never imports an outsider.
+- **Why:** U, ticket-sync 2026-12-14. A migrate app whose whole work is one `goose` call was
+  designed as command → interactor → port → repository → two providers: eight files, five
+  placement rows, four pass-through types, and the driving-adapter ring registered for it. The
+  user: "the clean arch only happens in the core source … the outsiders, for example
+  `cmd/migration/…`, should access directly … keep things simple and avoid complication when
+  unnecessary." The built version is one `main.go` that calls the library.
+- **Smell:** an interactor, port or repository whose every method is one call to the next layer,
+  written for a tool; a placement row or a ring registered for a tool; "CLI commands live in
+  `interfaces/cli/`" applied to a tool that runs no use case; a provider written so that a script
+  does not import a library.
+- **What still holds outside:** the project's own hygiene rules where it declares them for those
+  directories (secrets never printed, one place reads the environment, each binary links only what
+  it uses), and CA-24 for build files. They are not ring rules.
+- **Docs:** `ARCHITECTURE.md` lists each kind of outsider in a short "Outside the source root"
+  table (path, what it holds); the placement manifest (CA-23) does not.
 
 ## Severity (audit ranking)
 
@@ -373,7 +415,7 @@ Directory names are the contract: every check discovers code by ring directory
 - **Smell:** a static `forX()`/`wireX()` on an existing builder; an override slot only another app fills (`legacyRuntime: null`); a container field one app never reads; a nullable lifecycle; a settings object with throwing or optional getters "for the other app"; one builder importing another; an entry point that needs settings it never uses; `--help` that reads env or connects; a test that passes only with the repo's `.env` or cwd.
 - **Fix:** one set of files per app: `bootstrap/<app>-container-builder` (`<App>ContainerBuilder implements ContainerBuilder<<App>Container>`), `bootstrap/<app>-container`, `<App>Env` in the settings module, `main-<app>`. Shared feature wiring moves to `bootstrap/factories/<feature>-factory`, called by every builder that needs it. Delete the override slots and container fields only the other app used. Answer help and usage errors before any settings read or connection. Order of work, file shapes and tests: `references/multiple-apps.md`.
 - **Tripwire:** behaviour tests, one set per app: (a) a real-process smoke test of the entry point with `cwd` a temp dir outside the repo and only the app's declared settings in the env; (b) `wire()` from exactly those settings opens nothing and its lifecycles are exactly the app's, guard first when there is one; (c) the other app's container has no property of this one. Import contract, added by the project once it has a second app: a `bootstrap/*-container-builder` file imports no other `*-container-builder`; `main-<app>` imports only its own builder (plus types). No kit check yet: the audit reports CA-29 as **review**, reading each entry point's import closure (`lang/<lang>.md` §Checks).
-- **Scope:** `bootstrap/`, the entry points, the settings module.
+- **Scope:** `bootstrap/`, the entry points, the settings module. An app is a process that runs the service's use cases. An outsider tool (§Scope: a migrator, a generator, a one-off script) is not an app: it gets no builder, container or settings record in the source root.
 
 ---
 
