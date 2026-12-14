@@ -14,6 +14,13 @@ The 29 rules (`CA-01`…`CA-29`) are in `references/rules.md`. Each comes from a
 refactors that produced this skill, except CA-26 (function examples), a user request
 (`references/rules.md` §Provenance).
 
+The rules cover the **core source only**: Python `app/`, TypeScript `src/`, Go `internal/`. A tool
+outside it that needs no use case or domain rule of the core (a schema migrator such as
+`cmd/migrate`, a code generator, a one-off script) is an outsider. It calls its libraries directly
+and gets no port, interactor, provider, composition root or placement row. An outsider that starts
+repeating a rule the core holds has become an app: the rule moves into the core. The test and the
+smells are in `references/rules.md` §Scope.
+
 The knowledge base follows the harness layout: `AGENTS.md` is a short map (≤150 lines), `docs/` is the
 system of record (design docs, exec plans with progress and decision logs, a tech-debt tracker,
 product specs, quality, reliability and security docs), and a **docs check** in the test suite fails
@@ -214,9 +221,9 @@ rm -rf <clone dir>                                           # the clone
 
 ```
 SKILL.md                     entry point: the three modes and their steps
-references/rules.md          the rules CA-01…CA-29 (the only place each rule is defined)
+references/rules.md          the rules CA-01…CA-29 (the only place each rule is defined) and their scope: the core source only
 references/refactor-playbook.md
-references/multiple-apps.md  adding a second app (CLI, worker, Lambda): one composition root each
+references/multiple-apps.md  adding a second app (CLI, worker, Lambda): one composition root each; first decide it is an app, not an outsider tool
 references/enforcement-and-hooks.md   registration points RP-1…RP-8, hook + agent stop-gate install protocol
 references/project-docs.md   the knowledge-base layout and the templates the skill writes into a project
 lang/{python,typescript,go}.md        per language: folders, idioms, checks, docs check, commands
