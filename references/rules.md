@@ -307,7 +307,7 @@ placement row, and nothing is added to the source root on its behalf.
 - **Why:** plan-2 §4.3: SQL string constants and fakes that pattern-matched SQL fragments; later the driver jsonb codec + generator converter double-encoded (lesson).
 - **Smell:** SQL keywords in string literals; test fakes matching SQL substrings.
 - **Fix:** queries dir + generator config; repositories call generated methods; the generated dir is registered as generated (exempt from hand-written checks); a "generated code is current" diff check in the suite.
-- **Tripwire:** grep/AST — SQL keywords in string literals outside the generated dir; generator diff exits 0.
+- **Tripwire:** grep/AST — SQL keywords in string literals outside the generated dir, in a package that can run SQL: a directory in which some file imports a library that runs SQL text (each kit's list, replaced in config) or the generated code. The whole package is judged, because a file runs a statement through a handle built next door without importing the driver. A package with no database access may hold a literal that only looks like SQL (an outside system's `update:status`). Not seen: a statement kept in a package that imports neither and handed to another package's method that takes SQL text; such a method is a review finding. Generator diff exits 0.
 - **Scope:** adopt only if the project uses SQL. Tolerated: migration-runner bookkeeping, listed as exceptions.
 
 ## CA-19 support-helpers-typechecked (recommended)

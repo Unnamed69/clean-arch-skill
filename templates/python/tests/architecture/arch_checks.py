@@ -183,6 +183,25 @@ class Config:
     # CA-18: only checked when a queries dir is configured — the project has opted in to SQL.
     queries_dir: str | None = None
     sql_keyword_pattern: str = r"\b(SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM|CREATE\s+TABLE|WITH)\b"
+    # CA-18 judges only a package that can run SQL: a directory in which some module imports a
+    # library below (dotted prefixes, matched on a segment: "psycopg" covers "psycopg.rows", not
+    # "psycopg_pool") or a module under `generated_dirs`. A project's config replaces the list:
+    # keep the defaults it uses and add its own database library.
+    sql_driver_imports: list[str] = field(
+        default_factory=lambda: [
+            "sqlite3",
+            "psycopg",
+            "psycopg2",
+            "psycopg_pool",
+            "asyncpg",
+            "aiosqlite",
+            "aiomysql",
+            "pymysql",
+            "MySQLdb",
+            "mysql",
+            "sqlalchemy",
+        ]
+    )
 
     # RP-7 / CA-23: the closed-world placement manifest. Each entry: {"glob": "app/…", "role":
     # "...", "class_names": "<regex>" | None}. Globs are relative to the REPO ROOT (they include
@@ -1356,12 +1375,33 @@ def _looks_like_sql(value: str, pattern: re.Pattern[str]) -> bool:
     return bool(pattern.match(stripped)) and len(stripped.split()) > 1
 
 
+def _files_that_can_run_sql(ctx: Ctx) -> list[Path]:
+    """The hand-written files CA-18 judges: every module of a package (a directory) in which some
+    module imports a library that runs SQL text (`Config.sql_driver_imports`) or a module under a
+    generated dir (generated queries hand out an executor that takes SQL text). The whole package
+    counts because a module calls the methods of a handle built next door without importing the
+    handle's library. A `TYPE_CHECKING` import counts: a module that names a connection type can
+    be handed one. A statement kept in a package that imports neither and handed to another
+    package's method that takes SQL text is not seen."""
+    roots = list(ctx.config.sql_driver_imports)
+    for generated in ctx.config.generated_dirs:
+        roots.append(ctx.config.root_package + "." + generated.strip("/").replace("/", "."))
+
+    def under_a_root(module: str) -> bool:
+        return any(module == root or module.startswith(root + ".") for root in roots)
+
+    reaches = {
+        path.parent for path in ctx.py_files() if any(under_a_root(e.module) for e in ctx.imports(path))
+    }
+    return [path for path in ctx.py_files() if path.parent in reaches]
+
+
 def check_ca_18(ctx: Ctx) -> list[Finding] | None:
     if not ctx.config.queries_dir:
         return None  # not adopted; audit reports this rule n/a, never FAIL
     pattern = re.compile(ctx.config.sql_keyword_pattern, re.IGNORECASE)
     findings = []
-    for path in ctx.py_files():
+    for path in _files_that_can_run_sql(ctx):
         rel = path.relative_to(ctx.src_root).as_posix()
         if rel.startswith(ctx.config.queries_dir.rstrip("/") + "/"):
             continue
