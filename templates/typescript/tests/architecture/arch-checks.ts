@@ -267,6 +267,11 @@ export interface Config {
   // CA-18: only checked when a queries dir is configured — the project has opted in to SQL.
   queriesDir: string | null;
   sqlKeywordPattern: string;
+  // CA-18 judges only a folder that can run SQL: one in which some file imports a package below
+  // (matched on a path segment: "pg" covers "pg/lib/client", not "pg-pool") or a file under
+  // `generatedDirs`. A project's config replaces the list: keep the defaults it uses and add its
+  // own database library.
+  sqlDriverImports: string[];
 
   // Where to read path aliases (tsconfig `paths`) from, relative to repo root.
   tsconfigPath: string;
@@ -339,6 +344,22 @@ export function defaultConfig(): Config {
     forbiddenFromInterfaces: ["use-cases/ports"],
     queriesDir: null,
     sqlKeywordPattern: String.raw`\b(SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM|CREATE\s+TABLE|WITH)\b`,
+    sqlDriverImports: [
+      "pg",
+      "pg-pool",
+      "postgres",
+      "mysql",
+      "mysql2",
+      "better-sqlite3",
+      "sqlite3",
+      "node:sqlite",
+      "knex",
+      "kysely",
+      "drizzle-orm",
+      "typeorm",
+      "sequelize",
+      "@prisma/client",
+    ],
     tsconfigPath: "tsconfig.json",
     negatedCompoundCheck: true,
     placements: [], // CA-23 not adopted by default; a project supplies its own (projectConfig)
@@ -1704,13 +1725,36 @@ function looksLikeSql(value: string, pattern: RegExp): boolean {
   return stripped.split(/\s+/).filter(Boolean).length > 1;
 }
 
+// The hand-written files CA-18 judges: every file of a folder in which some file imports a
+// library that runs SQL text (`Config.sqlDriverImports`) or a file under a generated dir
+// (generated queries hand out an executor that takes SQL text). The whole folder counts because
+// a file calls the methods of a handle built next door without importing the handle's library.
+// A type-only import counts: a file that names a connection type can be handed one. A statement
+// kept in a folder that imports neither and handed to another folder's method that takes SQL
+// text is not seen.
+function filesThatCanRunSql(ctx: Ctx): string[] {
+  const drivers = ctx.config.sqlDriverImports;
+  const generated = ctx.config.generatedDirs.map((d) => d.replace(/^\/+|\/+$/g, ""));
+  const canRunSql = (edge: ImportEdge): boolean => {
+    if (drivers.some((d) => edge.specifier === d || edge.specifier.startsWith(`${d}/`))) return true;
+    if (!edge.resolvedPath) return false;
+    const target = toPosix(path.relative(ctx.srcRoot, edge.resolvedPath));
+    return generated.some((g) => target.startsWith(`${g}/`));
+  };
+  const reaches = new Set<string>();
+  for (const file of ctx.files()) {
+    if (ctx.importEdges(file).some(canRunSql)) reaches.add(path.dirname(file));
+  }
+  return ctx.files().filter((file) => reaches.has(path.dirname(file)));
+}
+
 export function checkCA18(ctx: Ctx): Finding[] | null {
   if (!ctx.config.queriesDir) return null;
   const ts = ctx.ts;
   const pattern = new RegExp(ctx.config.sqlKeywordPattern, "i");
   const queriesPrefix = `${ctx.config.queriesDir.replace(/\/$/, "")}/`;
   const findings: Finding[] = [];
-  for (const file of ctx.files()) {
+  for (const file of filesThatCanRunSql(ctx)) {
     const rel = toPosix(path.relative(ctx.srcRoot, file));
     if (rel.startsWith(queriesPrefix)) continue;
     const sf = ctx.sourceFile(file);

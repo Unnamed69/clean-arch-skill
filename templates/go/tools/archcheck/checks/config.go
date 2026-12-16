@@ -141,6 +141,12 @@ type Config struct {
 	QueriesDir        string `json:"queries_dir"`
 	SQLKeywordPattern string `json:"sql_keyword_pattern"`
 
+	// CA-18: import-path prefixes of the libraries that run SQL text, matched on a path-segment
+	// boundary. CA-18 judges only the packages in which a file imports one of them or a package
+	// under GeneratedDirs. A project's config replaces the list: keep the defaults it uses and
+	// add its own database library.
+	SQLDriverImports []string `json:"sql_driver_imports"`
+
 	// CA-23: the closed-world placement manifest — every hand-written file under SrcRoot matches
 	// exactly one row, first match wins (empty => N/A, never FAIL, same convention as CA-18).
 	// BannedTypeSuffixes applies to every top-level type, exported or not.
@@ -205,6 +211,10 @@ func DefaultConfig() Config {
 
 		QueriesDir:        "",
 		SQLKeywordPattern: `^\s*(SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM|WITH|CREATE\s+TABLE|ALTER\s+TABLE|DROP\s+TABLE)\b`,
+		SQLDriverImports: []string{
+			"database/sql", "github.com/jackc/pgx", "github.com/jmoiron/sqlx", "gorm.io/gorm",
+			"github.com/pressly/goose",
+		},
 
 		// CA-23 N/A by default: a foreign-repo audit must not flood. The template's own table
 		// lives in its ProjectConfigFile (see ProjectConfig).

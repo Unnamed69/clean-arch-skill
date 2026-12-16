@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"path"
 	"regexp"
 	"strings"
 )
@@ -98,7 +99,9 @@ var sqlKeywordRe *regexp.Regexp
 
 // CA-18 queries-outside-code (recommended; N/A unless Config.QueriesDir is set — same convention
 // as the Python/TS kits): a string literal that starts with a multi-word SQL phrase, outside the
-// generated dir (already excluded at load).
+// generated dir (already excluded at load), in a package that can run SQL (filesThatCanRunSQL).
+// A package that cannot reach the database may hold a literal that only looks like SQL, such as
+// an outside system's event type "update:status".
 func CheckCA18(c *Ctx) []Finding {
 	if c.Config.QueriesDir == "" {
 		return nil
@@ -107,7 +110,7 @@ func CheckCA18(c *Ctx) []Finding {
 		sqlKeywordRe = regexp.MustCompile("(?i)" + c.Config.SQLKeywordPattern)
 	}
 	var findings []Finding
-	for _, f := range c.Files() {
+	for _, f := range filesThatCanRunSQL(c) {
 		ast.Inspect(f.File, func(n ast.Node) bool {
 			lit, ok := n.(*ast.BasicLit)
 			if !ok || lit.Kind != token.STRING {
@@ -126,4 +129,44 @@ func CheckCA18(c *Ctx) []Finding {
 		})
 	}
 	return findings
+}
+
+// filesThatCanRunSQL is the hand-written files CA-18 judges: every file of a package (a
+// directory) in which some file imports a database driver (Config.SQLDriverImports) or a package
+// under a generated dir (generated queries hand out an executor that takes SQL text). The whole
+// package counts because a file calls the methods of a handle its package holds without
+// importing the handle's package. Any import form counts, blank and dot included. A statement
+// kept in a package that imports neither and handed to another package's method that takes SQL
+// text is not seen.
+func filesThatCanRunSQL(c *Ctx) []*FileInfo {
+	roots := append([]string{}, c.Config.SQLDriverImports...)
+	for _, g := range c.Config.GeneratedDirs {
+		roots = append(roots, c.ModulePath+"/"+c.Config.SrcRoot+"/"+g)
+	}
+	reaches := map[string]bool{}
+	for _, f := range c.Files() {
+		if importsUnderAny(f, roots) {
+			reaches[path.Dir(f.Rel)] = true
+		}
+	}
+	var files []*FileInfo
+	for _, f := range c.Files() {
+		if reaches[path.Dir(f.Rel)] {
+			files = append(files, f)
+		}
+	}
+	return files
+}
+
+// importsUnderAny reports whether f imports a path equal to one of roots or under it on a
+// path-segment boundary ("github.com/jackc/pgx" covers ".../pgx/v5/pgxpool", not ".../pgxyz").
+func importsUnderAny(f *FileInfo, roots []string) bool {
+	for _, imp := range f.Imports {
+		for _, r := range roots {
+			if imp.Path == r || strings.HasPrefix(imp.Path, r+"/") {
+				return true
+			}
+		}
+	}
+	return false
 }
