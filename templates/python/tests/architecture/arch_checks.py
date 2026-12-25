@@ -228,6 +228,11 @@ class Config:
     # with its args + kwargs and a sample return). On by default; False reports CA-26 N/A.
     function_examples_check: bool = True
 
+    # CA-30: every boolean parameter of a module-level function or method is a finding (a `bool`
+    # annotation, optional or not, or a literal True/False default). On by default; False reports
+    # CA-30 N/A.
+    flag_argument_check: bool = True
+
 
 # CA-23 name patterns reused by several PROJECT_PLACEMENTS rows.
 NO_CLASSES = r"(?!)"
@@ -2121,6 +2126,91 @@ def check_ca_26(ctx: Ctx) -> list[Finding] | None:
 
 
 # =====================================================================================
+# CA-30 no-flag-arguments (recommended; `flag_argument_check`)
+# =====================================================================================
+
+_CA30_FIX = "pass what the flag was worked out from, a named value, or split the function in two (CA-30)"
+_CA30_EXEMPT_DECORATORS = frozenset({"setter", "overload"})
+
+
+def _is_bool_name(node: ast.expr) -> bool:
+    """The bare name `bool`."""
+    return isinstance(node, ast.Name) and node.id == "bool"
+
+
+def _is_none(node: ast.expr) -> bool:
+    """The literal `None`."""
+    return isinstance(node, ast.Constant) and node.value is None
+
+
+def _is_boolean_annotation(node: ast.expr | None) -> bool:
+    """`bool`, `bool | None`, `None | bool` or `Optional[bool]` (`typing.Optional[bool]` too)."""
+    if node is None:
+        return False
+    if _is_bool_name(node):
+        return True
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        sides = (node.left, node.right)
+        return any(_is_bool_name(side) for side in sides) and any(_is_none(side) for side in sides)
+    if isinstance(node, ast.Subscript):
+        return _trailing_name(node.value) == "Optional" and _is_bool_name(node.slice)
+    return False
+
+
+def _is_boolean_literal(node: ast.expr | None) -> bool:
+    """The literal `True` or `False`."""
+    return isinstance(node, ast.Constant) and isinstance(node.value, bool)
+
+
+def _boolean_parameters(fn: _Def) -> list[str]:
+    """Names of the parameters of `fn` that are boolean, in order: annotated `bool` (optional or
+    not) or defaulting to a literal True/False. Positional-only, positional, keyword-only,
+    `*args` and `**kwargs` alike."""
+    args = fn.args
+    positional = args.posonlyargs + args.args
+    no_default: list[ast.expr | None] = [None] * (len(positional) - len(args.defaults))
+    defaults = dict(zip((a.arg for a in positional), no_default + args.defaults, strict=True))
+    defaults |= dict(zip((a.arg for a in args.kwonlyargs), args.kw_defaults, strict=True))
+    names = [
+        a.arg
+        for a in positional + args.kwonlyargs
+        if _is_boolean_annotation(a.annotation) or _is_boolean_literal(defaults[a.arg])
+    ]
+    if args.vararg and _is_boolean_annotation(args.vararg.annotation):
+        names.append(f"*{args.vararg.arg}")
+    if args.kwarg and _is_boolean_annotation(args.kwarg.annotation):
+        names.append(f"**{args.kwarg.arg}")
+    return names
+
+
+def check_ca_30(ctx: Ctx) -> list[Finding] | None:
+    """No hand-written function or method takes a boolean parameter (rules.md CA-30): one finding
+    per boolean parameter of every def at module level or directly in a class body (Protocol and
+    ABC stubs included), at its `def` line. Property setters, `@overload` stubs and closures are
+    not flagged. None (N/A) when `Config.flag_argument_check` is off."""
+    if not ctx.config.flag_argument_check:
+        return None
+    findings = []
+    for path in ctx.py_files():
+        for fn, qualname, _is_method in _example_scoped_defs(ctx.tree(path)):
+            if any(_trailing_name(d) in _CA30_EXEMPT_DECORATORS for d in fn.decorator_list):
+                continue
+            for parameter in _boolean_parameters(fn):
+                findings.append(
+                    Finding(
+                        "CA-30",
+                        "no-flag-arguments",
+                        ctx.relpath(path),
+                        fn.lineno,
+                        f"`{qualname}` takes the boolean parameter `{parameter}`",
+                        _CA30_FIX,
+                        symbol=qualname,
+                    )
+                )
+    return findings
+
+
+# =====================================================================================
 # RP-1: ring registry meta-checks
 # =====================================================================================
 
@@ -2211,6 +2301,7 @@ MECHANICAL_CHECKS = {
     "CA-24": check_ca_24,  # returns None (n/a) without git or outside a git work tree
     "CA-25": check_ca_25,  # returns None (n/a) when Config.negated_compound_check is off
     "CA-26": check_ca_26,  # returns None (n/a) when Config.function_examples_check is off
+    "CA-30": check_ca_30,  # returns None (n/a) when Config.flag_argument_check is off
 }
 
 SEVERITY = {
@@ -2242,6 +2333,7 @@ SEVERITY = {
     "CA-26": "S4",
     "CA-27": "S2",  # review-only (rules.md); no mechanical check, kept here for report ranking
     "CA-28": "S2",  # review-only (rules.md); no mechanical check, kept here for report ranking
+    "CA-30": "S4",
     "RP-1": "S1",
     "RP-3": "S1",
     "RP-4": "S1",
@@ -2517,6 +2609,7 @@ NA_REASONS = {
     "CA-24": "git unavailable or the root is not inside a git work tree",
     "CA-25": "switched off (Config.negated_compound_check is false)",
     "CA-26": "switched off (Config.function_examples_check is false)",
+    "CA-30": "switched off (Config.flag_argument_check is false)",
 }
 
 

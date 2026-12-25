@@ -20,7 +20,8 @@ chat-v2 write-behind split (commit `28e44cd7`, generic buffer vs retrieval adapt
 their import tripwire and CA-07's sibling-repository check (its "write-behind adapters never bind to a
 concrete store" contract, generalised) come from it. A bare commit hash cites a chat-v2 commit with no
 plan behind it: `8d86ef2b` (with its lesson) gives CA-24, `b9ca0526` gives CA-25. `U` marks a user
-request with no incident behind it: CA-26 (chat-v2, 2026-10-08). `G` marks the gusi_nodejs_api
+request with no incident behind it: CA-26 (chat-v2, 2026-10-08) and CA-30 (ticket-sync,
+2026-12-25). `G` marks the gusi_nodejs_api
 clean-architecture refactor: its learner tracking (commit `12335ad9`, two Mongo collections in one
 transaction per write set behind a port) gives CA-27 and the CA-02 type-only tightening; its checkout
 fulfilment (two store writes and a mail, each failure logged and the next step run anyway) gives CA-28
@@ -109,7 +110,7 @@ placement row, and nothing is added to the source root on its behalf.
 | S1 structural | wrong dependency direction or hidden wiring; spreads with every copy | CA-01 CA-02 CA-07 CA-09 CA-15 CA-16 CA-21 CA-22 CA-29 |
 | S2 silent-corruption | turns a mis-wire into a wrong value instead of a crash, or a failure into half-written state | CA-10 CA-11 CA-12 CA-13 CA-14 CA-27 CA-28 |
 | S3 shape | makes code untestable or unreviewable, no wrong value yet | CA-03 CA-04 CA-05 CA-06 CA-08 CA-17 CA-20 CA-23 |
-| S4 recommended | adopt when the project has the trigger (SQL, test-support helpers, a git work tree); code-shape hygiene | CA-18 CA-19 CA-24 CA-25 CA-26 |
+| S4 recommended | adopt when the project has the trigger (SQL, test-support helpers, a git work tree); code-shape hygiene | CA-18 CA-19 CA-24 CA-25 CA-26 CA-30 |
 
 ## Provenance table
 
@@ -144,6 +145,7 @@ placement row, and nothing is added to the source root on its behalf.
 | CA-27 | atomic-write-sets | **G** `12335ad9` | review (CA-02 catches a driver session type in a port) |
 | CA-28 | sagas-span-stores | **G** | review (the runner rejects a misordered saga before any step runs) |
 | CA-29 | one-composition-root-per-app | **G** PR #1273 | behaviour tests (real process outside the repo) + review |
+| CA-30 | no-flag-arguments (recommended) | U (ticket-sync 2026-12-25) | AST |
 
 ---
 
@@ -416,6 +418,15 @@ placement row, and nothing is added to the source root on its behalf.
 - **Fix:** one set of files per app: `bootstrap/<app>-container-builder` (`<App>ContainerBuilder implements ContainerBuilder<<App>Container>`), `bootstrap/<app>-container`, `<App>Env` in the settings module, `main-<app>`. Shared feature wiring moves to `bootstrap/factories/<feature>-factory`, called by every builder that needs it. Delete the override slots and container fields only the other app used. Answer help and usage errors before any settings read or connection. Order of work, file shapes and tests: `references/multiple-apps.md`.
 - **Tripwire:** behaviour tests, one set per app: (a) a real-process smoke test of the entry point with `cwd` a temp dir outside the repo and only the app's declared settings in the env; (b) `wire()` from exactly those settings opens nothing and its lifecycles are exactly the app's, guard first when there is one; (c) the other app's container has no property of this one. Import contract, added by the project once it has a second app: a `bootstrap/*-container-builder` file imports no other `*-container-builder`; `main-<app>` imports only its own builder (plus types). No kit check yet: the audit reports CA-29 as **review**, reading each entry point's import closure (`lang/<lang>.md` §Checks).
 - **Scope:** `bootstrap/`, the entry points, the settings module. An app is a process that runs the service's use cases. An outsider tool (§Scope: a migrator, a generator, a one-off script) is not an app: it gets no builder, container or settings record in the source root.
+
+## CA-30 no-flag-arguments (recommended)
+
+- **Rule:** no hand-written function, method or interface method takes a boolean parameter. Give it what the flag was worked out from (the error, the record, the optional value), a named value (an enum, a typed constant, a literal union), or split it into two functions. A boolean result is fine, and so is a boolean field of a named record.
+- **Why:** U, ticket-sync 2026-12-25. The error rules read `Decide(applierError error, runWasCancelled bool)`. Both callers worked the flag out one line above the call (`errors.Is(ctx.Err(), context.Canceled)`), so half of the rule lived in two callers; a test read `Decide(err, false)`, which says nothing without opening the function; and a run past its deadline was the same `false` as a live run. It became `Decide(applierError, runContextError error)` with `ctx.Err()` at the call: the whole rule in one place, and three states of a run where the flag had two. A code-shape rule, not a ring rule. It lives in this skill because agents write the shape, review lets it through, and the AST check is exact.
+- **Smell:** `f(x, true)`, `f(x, false, false)`; a parameter named `is…`, `has…`, `with…` or a past participle (`linked`, `refused`); a boolean computed one line above the call that takes it; a body that is one `if flag { … } else { … }`; a setter pair folded into one (`setOpen(open)`).
+- **Fix:** the first that fits. (1) Pass the fact the flag was computed from: the context's error in place of `runWasCancelled`, the record in place of one of its boolean fields, the optional value in place of `hasValue`. (2) A named value: `LogFormatJSON` / `LogFormatText` in place of `json bool`. (3) Two functions, one per branch, when every caller passes a literal: `markOpen()` and `markClosed()`, `createIntervalJob` and `createCronJob`. (4) A private helper with one caller is inlined, and the boolean becomes a local. Never hide the flag in a one-field options record, and never trade it for a nullable or an integer that still means yes or no.
+- **Tripwire:** AST. Every function and method declaration and every method of an interface (py: every `def` at module level or directly in a class body, Protocol and ABC stubs included; ts: function declarations, methods, constructors and their parameter properties, method signatures of interfaces and type literals, and a function expression or arrow function that is the initializer of a variable or of a class property) fails for each parameter that is boolean: go `bool`, `*bool` or `...bool`; py an annotation that is `bool`, `bool | None` or `Optional[bool]`, or a default that is the literal `True` or `False`; ts a type that is `boolean` (alone, or in a union with `undefined` / `null`, or optional), or a default that is the literal `true` or `false`. Positional and keyword-only parameters alike. One finding per parameter, at the function's line, naming the function and the parameter. Not flagged: a result; a struct, class or record field; a parameter whose type is a function that takes a boolean (the callback's signature is its caller's); a closure, a function literal or a callback written inline as an argument; py a property setter (`@x.setter`) and an `@overload` stub; ts a `set` accessor and a property whose type is a function (`onDone: (ok: boolean) => void`; write a port's method as a method signature). Exact, no false positives. On by default; config switch py `flag_argument_check`, ts `flagArgumentCheck`, go `FlagArgumentCheck` (JSON `flag_argument_check`): switched off, the rule reports N/A. A method that must keep a boolean parameter because an outside interface declares it gets an entry in the project's exceptions list, with its reason and owner.
+- **Scope:** all hand-written source (generated dirs skipped), as CA-25. The go kit never parses a `_test.go` file; the py and ts kits scan every file under the source root, a test file kept there included.
 
 ---
 

@@ -10,8 +10,9 @@ Python, TypeScript and Go.
 | `refactor` | turning a vibe-coded repo into that shape | a step-by-step playbook: freeze behaviour first, a shrink-only list of existing violations so tests stay green on day 1, one commit per step; the plan lives in `docs/exec-plans/`, pre-existing docs are frozen in `docs/legacy/` |
 | `audit` | checking any repo, layered or not | findings as `FAIL` / `REVIEW`, each with rule id, `file:line` and a suggested fix; repos with no layers get a smell scan instead; the docs check reports knowledge-base gaps |
 
-The 29 rules (`CA-01`…`CA-29`) are in `references/rules.md`. Each comes from a real incident in the
-refactors that produced this skill, except CA-26 (function examples), a user request
+The 30 rules (`CA-01`…`CA-30`) are in `references/rules.md`. Each comes from a real incident in the
+refactors that produced this skill, except CA-26 (function examples) and CA-30 (no flag
+arguments), user requests
 (`references/rules.md` §Provenance).
 
 The rules cover the **core source only**: Python `app/`, TypeScript `src/`, Go `internal/`. A tool
@@ -168,6 +169,7 @@ node    $S/templates/typescript/tests/architecture/arch-checks.ts --root path/to
 - Tech-agnostic machinery (a write-behind buffer, a batcher) goes in a dir declared in `mechanism_dirs` (TS `mechanismDirs`, RP-8): e.g. `{"mechanism_dirs": ["infrastructure/write_behind"]}`. Entries must sit strictly under `infrastructure/`, disjoint from providers/repositories/generated/settings. Mechanisms are stdlib-only (plus the everywhere list) and composed by repositories only. CA-22 then fails any first-party import there outside `utils/`, a third-party import off the everywhere list, a provider importing a mechanism, and a declared dir that matches no file.
 - CA-23 (placement manifest) reports `N/A` until a repo declares `placements` in its config. The Python template ships its own manifest, and it applies when `--root` is that project itself. An adopter that enforces its manifest in its own test (e.g. `tests/unit/test_module_placement.py`) sees `N/A CA-23` from the audit; expected.
 - Python kit: CA-26 (every function's docstring ends with an `Example:` call and its return) is on by default, so a repo that has not adopted it fails per function; pass `{"function_examples_check": false}` to skip it (`N/A CA-26`).
+- CA-30 (no function takes a boolean parameter) is on by default in all three kits, so a repo that has not adopted it fails per boolean parameter; pass `{"flag_argument_check": false}` (TS `flagArgumentCheck`) to skip it (`N/A CA-30`).
 - Exit code 1 means at least one `FAIL`.
 - After `init`, the same checks run inside the project's normal test suite.
 
@@ -222,7 +224,7 @@ rm -rf <clone dir>                                           # the clone
 
 ```
 SKILL.md                     entry point: the three modes and their steps
-references/rules.md          the rules CA-01…CA-29 (the only place each rule is defined) and their scope: the core source only
+references/rules.md          the rules CA-01…CA-30 (the only place each rule is defined) and their scope: the core source only
 references/refactor-playbook.md
 references/multiple-apps.md  adding a second app (CLI, worker, Lambda): one composition root each; first decide it is an app, not an outsider tool
 references/enforcement-and-hooks.md   registration points RP-1…RP-8, hook + agent stop-gate install protocol

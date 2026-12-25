@@ -155,6 +155,10 @@ type Config struct {
 
 	// CA-25: flag `!(a && b)` / `!(a || b)` (on by default; false => N/A).
 	NegatedCompoundCheck bool `json:"negated_compound_check"`
+
+	// CA-30: flag every `bool`, `*bool` and `...bool` parameter of a function, method or interface
+	// method (on by default; false => N/A).
+	FlagArgumentCheck bool `json:"flag_argument_check"`
 }
 
 // DefaultConfig is the template project's own configuration — every path below is exactly where
@@ -222,6 +226,7 @@ func DefaultConfig() Config {
 		BannedTypeSuffixes: []string{"Driver", "Scheduler"},
 
 		NegatedCompoundCheck: true,
+		FlagArgumentCheck:    true,
 	}
 }
 
@@ -234,6 +239,6 @@ var Severity = map[string]string{
 	"CA-11": "S2", "CA-12": "S2", "CA-13": "S2", "CA-14": "S2", "CA-15": "S1",
 	"CA-16": "S1", "CA-17": "S3", "CA-18": "S4", "CA-19": "S4",
 	"CA-20": "S3", "CA-21": "S1", "CA-22": "S1", "CA-23": "S3",
-	"CA-24": "S4", "CA-25": "S4", "CA-27": "S2", "CA-28": "S2",
+	"CA-24": "S4", "CA-25": "S4", "CA-27": "S2", "CA-28": "S2", "CA-30": "S4",
 	"RP-1": "S1", "RP-3": "S1", "RP-4": "S1", "RP-5": "S1",
 }

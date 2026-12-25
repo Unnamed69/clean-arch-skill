@@ -9,7 +9,8 @@ import "path/filepath"
 // listing domain/ classes with their consumers) — see lang/go.md §Checks. CA-18 stays in the map
 // but returns nil (n/a, never FAIL) unless Config.QueriesDir is set, same convention as the
 // Python/TS kits; CA-23 likewise returns nil unless Config.Placements is set, CA-24 outside a git
-// work tree (or without git on PATH), CA-25 when Config.NegatedCompoundCheck is off.
+// work tree (or without git on PATH), CA-25 when Config.NegatedCompoundCheck is off, CA-30 when
+// Config.FlagArgumentCheck is off.
 var MechanicalChecks = map[string]func(*Ctx) []Finding{
 	"CA-01": CheckCA01,
 	"CA-02": CheckCA02,
@@ -34,6 +35,7 @@ var MechanicalChecks = map[string]func(*Ctx) []Finding{
 	"CA-23": CheckCA23,
 	"CA-24": CheckCA24,
 	"CA-25": CheckCA25,
+	"CA-30": CheckCA30,
 }
 
 // RunMechanicalChecks runs every check in MechanicalChecks and returns rule id -> findings (nil
@@ -91,6 +93,9 @@ func RunAll(c *Ctx, cfg Config) (findings []Finding, naRules []string) {
 	}
 	if !cfg.NegatedCompoundCheck {
 		naRules = append(naRules, "CA-25")
+	}
+	if !cfg.FlagArgumentCheck {
+		naRules = append(naRules, "CA-30")
 	}
 	var all []Finding
 	for _, fs := range byRule {

@@ -32,5 +32,6 @@ Go service, Clean-Architecture rings. Source of truth: [ARCHITECTURE.md](ARCHITE
 - A tripwire fails → STOP and report it verbatim. Never narrow, skip or exempt it, and never edit the check to make your change pass.
 - Comments terse: what + params + load-bearing contract; no plan/revision/refactor-history citations.
 - No `!(...)` over `&&`/`||`: extract a named predicate (`for !q.drained()`). Never De Morgan it into `!a || !b`. Simple inline mixes (`n < max && !stopping`) are fine.
+- No boolean parameter on a function, method or interface method: pass what the flag was worked out from, a named value, or split the function in two (CA-30). A boolean result or record field is fine.
 
 @AGENTS.md
