@@ -154,6 +154,7 @@ each new rule, and finalises it at step 7 (`references/refactor-playbook.md`).
 - Comments terse: what + params + load-bearing contract; no plan/revision/refactor-history citations.
 - No `not (...)` over an `and`/`or` (TS/Go: `!(...)` over `&&`/`||`): extract a named predicate (`while not self._drained()` / `while (!this.drained())`). Never De Morgan it into `not a or not b` / `!a || !b`. Simple inline mixes (`n < max and not stopping`) are fine.
 - No boolean parameter on a function, method or interface method: pass what the flag was worked out from, a named value, or split the function in two (CA-30). A boolean result or record field is fine.
+- Tests are not restricted while a change is written. Once it is finished, at review: delete the tests that only showed something was built or wired, the tests of a fake or a test helper itself, and the tests that a fake and the real adapter agree (CA-31, review only). A test of a decision the product makes stays; so does every tripwire.
 
 @AGENTS.md
 ```
@@ -258,6 +259,7 @@ the write set (CA-27); one store with writes that depend on reads inside the tra
 | CA-28 sagas-span-stores | work across stores/services = a saga on `SagaRunner`: compensatable → pivot → retryable; idempotent keyed steps; pending status; reconciliation when half-done state matters |
 | CA-29 one-composition-root-per-app | each app (server, CLI, worker) has its own builder, container, settings record and entry point; shared wiring in `<Feature>Factory` under `bootstrap/factories/`; builders never import each other |
 | CA-30 no-flag-arguments | no boolean parameter: pass the fact behind the flag, a named value, or split the function |
+| CA-31 no-scaffolding-tests | once a change is finished (never while it is written): no test that only shows something was built or wired, none of a fake or helper itself, none that a fake and the real adapter agree |
 
 Full text, incidents and exemptions: the `clean-arch` skill, `references/rules.md`.
 

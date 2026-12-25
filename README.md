@@ -10,9 +10,9 @@ Python, TypeScript and Go.
 | `refactor` | turning a vibe-coded repo into that shape | a step-by-step playbook: freeze behaviour first, a shrink-only list of existing violations so tests stay green on day 1, one commit per step; the plan lives in `docs/exec-plans/`, pre-existing docs are frozen in `docs/legacy/` |
 | `audit` | checking any repo, layered or not | findings as `FAIL` / `REVIEW`, each with rule id, `file:line` and a suggested fix; repos with no layers get a smell scan instead; the docs check reports knowledge-base gaps |
 
-The 30 rules (`CA-01`…`CA-30`) are in `references/rules.md`. Each comes from a real incident in the
-refactors that produced this skill, except CA-26 (function examples) and CA-30 (no flag
-arguments), user requests
+The 31 rules (`CA-01`…`CA-31`) are in `references/rules.md`. Each comes from a real incident in the
+refactors that produced this skill, except CA-26 (function examples), CA-30 (no flag
+arguments) and CA-31 (no scaffolding tests once a change is finished), user requests
 (`references/rules.md` §Provenance).
 
 The rules cover the **core source only**: Python `app/`, TypeScript `src/`, Go `internal/`. A tool
@@ -224,7 +224,7 @@ rm -rf <clone dir>                                           # the clone
 
 ```
 SKILL.md                     entry point: the three modes and their steps
-references/rules.md          the rules CA-01…CA-30 (the only place each rule is defined) and their scope: the core source only
+references/rules.md          the rules CA-01…CA-31 (the only place each rule is defined) and their scope: the core source only
 references/refactor-playbook.md
 references/multiple-apps.md  adding a second app (CLI, worker, Lambda): one composition root each; first decide it is an app, not an outsider tool
 references/enforcement-and-hooks.md   registration points RP-1…RP-8, hook + agent stop-gate install protocol

@@ -20,7 +20,7 @@ chat-v2 write-behind split (commit `28e44cd7`, generic buffer vs retrieval adapt
 their import tripwire and CA-07's sibling-repository check (its "write-behind adapters never bind to a
 concrete store" contract, generalised) come from it. A bare commit hash cites a chat-v2 commit with no
 plan behind it: `8d86ef2b` (with its lesson) gives CA-24, `b9ca0526` gives CA-25. `U` marks a user
-request with no incident behind it: CA-26 (chat-v2, 2026-10-08) and CA-30 (ticket-sync,
+request with no incident behind it: CA-26 (chat-v2, 2026-10-08), CA-30 and CA-31 (ticket-sync,
 2026-12-25). `G` marks the gusi_nodejs_api
 clean-architecture refactor: its learner tracking (commit `12335ad9`, two Mongo collections in one
 transaction per write set behind a port) gives CA-27 and the CA-02 type-only tightening; its checkout
@@ -110,7 +110,7 @@ placement row, and nothing is added to the source root on its behalf.
 | S1 structural | wrong dependency direction or hidden wiring; spreads with every copy | CA-01 CA-02 CA-07 CA-09 CA-15 CA-16 CA-21 CA-22 CA-29 |
 | S2 silent-corruption | turns a mis-wire into a wrong value instead of a crash, or a failure into half-written state | CA-10 CA-11 CA-12 CA-13 CA-14 CA-27 CA-28 |
 | S3 shape | makes code untestable or unreviewable, no wrong value yet | CA-03 CA-04 CA-05 CA-06 CA-08 CA-17 CA-20 CA-23 |
-| S4 recommended | adopt when the project has the trigger (SQL, test-support helpers, a git work tree); code-shape hygiene | CA-18 CA-19 CA-24 CA-25 CA-26 CA-30 |
+| S4 recommended | adopt when the project has the trigger (SQL, test-support helpers, a git work tree); code-shape hygiene | CA-18 CA-19 CA-24 CA-25 CA-26 CA-30 CA-31 |
 
 ## Provenance table
 
@@ -146,6 +146,7 @@ placement row, and nothing is added to the source root on its behalf.
 | CA-28 | sagas-span-stores | **G** | review (the runner rejects a misordered saga before any step runs) |
 | CA-29 | one-composition-root-per-app | **G** PR #1273 | behaviour tests (real process outside the repo) + review |
 | CA-30 | no-flag-arguments (recommended) | U (ticket-sync 2026-12-25) | AST |
+| CA-31 | no-scaffolding-tests (recommended) | U (ticket-sync 2026-12-25) | review (after the implementation, never during it) |
 
 ---
 
@@ -427,6 +428,17 @@ placement row, and nothing is added to the source root on its behalf.
 - **Fix:** the first that fits. (1) Pass the fact the flag was computed from: the context's error in place of `runWasCancelled`, the record in place of one of its boolean fields, the optional value in place of `hasValue`. (2) A named value: `LogFormatJSON` / `LogFormatText` in place of `json bool`. (3) Two functions, one per branch, when every caller passes a literal: `markOpen()` and `markClosed()`, `createIntervalJob` and `createCronJob`. (4) A private helper with one caller is inlined, and the boolean becomes a local. Never hide the flag in a one-field options record, and never trade it for a nullable or an integer that still means yes or no.
 - **Tripwire:** AST. Every function and method declaration and every method of an interface (py: every `def` at module level or directly in a class body, Protocol and ABC stubs included; ts: function declarations, methods, constructors and their parameter properties, method signatures of interfaces and type literals, and a function expression or arrow function that is the initializer of a variable or of a class property) fails for each parameter that is boolean: go `bool`, `*bool` or `...bool`; py an annotation that is `bool`, `bool | None` or `Optional[bool]`, or a default that is the literal `True` or `False`; ts a type that is `boolean` (alone, or in a union with `undefined` / `null`, or optional), or a default that is the literal `true` or `false`. Positional and keyword-only parameters alike. One finding per parameter, at the function's line, naming the function and the parameter. Not flagged: a result; a struct, class or record field; a parameter whose type is a function that takes a boolean (the callback's signature is its caller's); a closure, a function literal or a callback written inline as an argument; py a property setter (`@x.setter`) and an `@overload` stub; ts a `set` accessor and a property whose type is a function (`onDone: (ok: boolean) => void`; write a port's method as a method signature). Exact, no false positives. On by default; config switch py `flag_argument_check`, ts `flagArgumentCheck`, go `FlagArgumentCheck` (JSON `flag_argument_check`): switched off, the rule reports N/A. A method that must keep a boolean parameter because an outside interface declares it gets an entry in the project's exceptions list, with its reason and owner.
 - **Scope:** all hand-written source (generated dirs skipped), as CA-25. The go kit never parses a `_test.go` file; the py and ts kits scan every file under the source root, a test file kept there included.
+
+---
+
+## CA-31 no-scaffolding-tests (recommended)
+
+- **Rule:** when a change is finished, delete the tests that only helped while it was written and cannot fail when logic goes wrong. The rule applies after the implementation, at review, before the merge. While the code is being written no test is restricted: write whatever helps, the rule removes it later.
+- **Why:** U, ticket-sync 2026-12-25. The integration suite summed to 532 s and one package, the scenarios through the fully wired worker, was 395 s of it (74%, 89 tests, none above 21 s: no slow test to fix, only many of them). Of 1,276 top-level tests about 280 were tests of the test fakes themselves. The owner's words: "test only helped during development time, never help to test if logic went wrong, like the bootstrap, container builder etc, I expect they once go right after development never go wrong"; and of the fakes' own tests and the fake-and-repository agreement tests: "they share the rule". A mistake in wiring is seen by the compiler, by the first start of the app, or by any behaviour test that runs through the same code; a test that restates it costs run time and review time for as long as the code lives.
+- **Smell:** a test named for construction or wiring ("the builder registers X", "the provider gets the timeout", "wire gives the poll its settings", "New… returns what it was given"); a test of a constructor, a getter, a zero value or a `String()` form; a `_test` file inside a fakes package (the fake's own methods, failure switches, recorded calls); a test that runs one table on a fake and on the real repository to show they agree; a test of a test helper; a scenario through the whole app whose only point is that a setting or a collaborator arrives, or that repeats a case a lower test already proves; a suite whose time is mostly start-up.
+- **Fix:** a pass over the tests at review, never earlier. For each test, name the logic mistake that would make it fail: a wrong rule or decision, a wrong order of writes, a wrong state left after a failure, a wrong statement on the real database, a wrong request or error mapping to an outside system, a secret printed. A test with no such mistake goes, with the helpers, fixtures and files it leaves unused; a doc that cites it is corrected in the same commit (cite the kept test that proves the fact, or say plainly that none does). The deletions are their own commit, separate from the change's.
+- **Tripwire:** review-only. Whether a test guards a decision is a judgement no AST can make. The pass belongs to the simplification review of a change (a dedicated reviewer where the project has one): it reports each test with what it asserted and why no logic mistake can fail it, and the deletions go through the same path as any other fix.
+- **Scope:** the test files of the source root and of the entry points. Never deleted under this rule: this rulebook's own tripwires (the architecture tests, the docs check, a leak check), a test a project rule file names as the enforcement of a rule, and any test of a decision the product makes, however small.
 
 ---
 
