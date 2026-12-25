@@ -91,6 +91,7 @@ the write set (CA-27); one store with writes that depend on reads inside the tra
 | CA-27 atomic-write-sets | one store's write set = one port method; the adapter owns the transaction; no session crosses a port; conflicts → a use-case error, retried by the interactor |
 | CA-28 sagas-span-stores | work across stores/services = a saga on `SagaRunner`: compensatable → pivot → retryable; idempotent keyed steps; pending status; reconciliation when half-done state matters |
 | CA-30 no-flag-arguments | no boolean parameter: pass the fact behind the flag, a named value, or split the function |
+| CA-31 no-scaffolding-tests | once a change is finished (never while it is written): no test that only shows something was built or wired, none of a fake or helper itself, none that a fake and the real adapter agree |
 
 Full text, incidents and exemptions: the `clean-arch` skill, `references/rules.md`.
 

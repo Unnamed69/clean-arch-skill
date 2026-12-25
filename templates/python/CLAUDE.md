@@ -33,5 +33,6 @@ Python service, Clean-Architecture rings. Source of truth: [ARCHITECTURE.md](ARC
 - Comments terse: what + params + load-bearing contract; no plan/revision/refactor-history citations.
 - No `not (...)` over an `and`/`or`: extract a named predicate (`while not self._drained()`). Never De Morgan it into `not a or not b`. Simple inline mixes (`n < max and not stopping`) are fine.
 - No boolean parameter on a function, method or interface method: pass what the flag was worked out from, a named value, or split the function in two (CA-30). A boolean result or record field is fine.
+- Tests are not restricted while a change is written. Once it is finished, at review: delete the tests that only showed something was built or wired, the tests of a fake or a test helper itself, and the tests that a fake and the real adapter agree (CA-31, review only). A test of a decision the product makes stays; so does every tripwire.
 
 @AGENTS.md
