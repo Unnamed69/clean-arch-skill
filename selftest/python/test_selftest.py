@@ -995,7 +995,7 @@ def test_ca24_outside_a_git_work_tree_is_na(tmp_path: Path) -> None:
 # ---- CA-25 named-predicates-over-negated-compounds ----
 
 _CONDITION = """class Condition:
-    def __init__(self, a: bool, b: bool) -> None:
+    def __init__(self, a: int, b: int) -> None:
         self._a = a
         self._b = b
 
@@ -1294,3 +1294,193 @@ def test_ca26_switched_off_is_na(tmp_path: Path) -> None:
     result = _run_cli("--root", str(root), "--config", str(overrides))
     assert "N/A   CA-26  switched off (Config.function_examples_check is false)" in result.stdout
     assert "CA-26 function-examples" not in result.stdout
+
+
+# ---- CA-30 no-flag-arguments ----
+
+_CA30_FIX = "pass what the flag was worked out from, a named value, or split the function in two (CA-30)"
+
+# The method under test starts at line 9.
+_ERROR_RULES = """from collections.abc import Callable
+from typing import Optional, overload
+
+
+class ErrorRules:
+    def __init__(self, limit: int) -> None:
+        self._limit = limit
+
+{method}
+"""
+
+
+def _flags_tree(tmp_path: Path, source: str, rel: str = "app/use_cases/error_rules.py") -> Path:
+    root = tmp_path / "repo"
+    _shutil.copytree(FIXTURES / "clean_ok", root)
+    (root / rel).write_text(source)
+    return root
+
+
+def _ca30_view(found: list[Finding]) -> list[tuple[str, str, int, str, str]]:
+    return [(f.rule_id, f.path.split("repo/", 1)[-1], f.line, f.what, f.fix) for f in found]
+
+
+def _ca30_expected(
+    rel: str, line: int, function: str, *parameters: str
+) -> list[tuple[str, str, int, str, str]]:
+    return [
+        ("CA-30", rel, line, f"`{function}` takes the boolean parameter `{parameter}`", _CA30_FIX)
+        for parameter in parameters
+    ]
+
+
+def _decide(parameters: str, keyword: str = "def") -> str:
+    """`_ERROR_RULES` with a `decide` method taking `parameters` after self."""
+    method = f"    {keyword} decide(self, {parameters}):\n        return str(self._limit)"
+    return _ERROR_RULES.format(method=method)
+
+
+@pytest.mark.parametrize(
+    "parameters,flagged",
+    [
+        ("applier_error: Exception, run_was_cancelled: bool", ["run_was_cancelled"]),
+        ("applier_error: Exception, run_was_cancelled: bool | None", ["run_was_cancelled"]),
+        ("applier_error: Exception, run_was_cancelled: None | bool", ["run_was_cancelled"]),
+        ("applier_error: Exception, run_was_cancelled: Optional[bool]", ["run_was_cancelled"]),
+        ("applier_error: Exception, run_was_cancelled: typing.Optional[bool] = None", ["run_was_cancelled"]),
+        ("applier_error, retry=True", ["retry"]),
+        ("applier_error: Exception, strict: object = False", ["strict"]),
+        ("applier_error: Exception, *, run_was_cancelled: bool", ["run_was_cancelled"]),
+        ("applier_error: Exception, *, retry=False", ["retry"]),
+        ("run_was_cancelled: bool, /, applier_error: Exception", ["run_was_cancelled"]),
+        ("linked: bool, applier_error: Exception, *, refused: bool = False", ["linked", "refused"]),
+        ("applier_error: Exception, *flags: bool, **switches: bool", ["*flags", "**switches"]),
+    ],
+)
+def test_ca30_boolean_parameter_fails(tmp_path: Path, parameters: str, flagged: list[str]) -> None:
+    """One finding per boolean parameter, at the `def` line, naming the method by its qualname."""
+    found = run_all(_flags_tree(tmp_path, _decide(parameters)))
+    assert _ca30_view(found) == _ca30_expected(
+        "app/use_cases/error_rules.py", 9, "ErrorRules.decide", *flagged
+    )
+
+
+def test_ca30_async_def_fails(tmp_path: Path) -> None:
+    source = _decide("applier_error: Exception, run_was_cancelled: bool", keyword="async def")
+    assert _ca30_view(run_all(_flags_tree(tmp_path, source))) == _ca30_expected(
+        "app/use_cases/error_rules.py", 9, "ErrorRules.decide", "run_was_cancelled"
+    )
+
+
+def test_ca30_module_level_function_constructor_and_protocol_stub_fail(tmp_path: Path) -> None:
+    root = _flags_tree(
+        tmp_path,
+        "def decide(applier_error: Exception, run_was_cancelled: bool) -> str:\n"
+        "    return str(applier_error)\n",
+        "app/utils/decisions.py",
+    )
+    (root / "app" / "use_cases" / "ports" / "run_gate.py").write_text(
+        "from typing import Protocol\n\n\nclass RunGate(Protocol):\n"
+        "    def allow(self, run_was_cancelled: bool) -> str: ...\n"
+    )
+    (root / "app" / "use_cases" / "strict_rules.py").write_text(
+        "class StrictRules:\n    def __init__(self, strict: bool) -> None:\n        self._strict = strict\n"
+    )
+    assert _ca30_view(run_all(root)) == [
+        *_ca30_expected("app/use_cases/ports/run_gate.py", 5, "RunGate.allow", "run_was_cancelled"),
+        *_ca30_expected("app/use_cases/strict_rules.py", 2, "StrictRules.__init__", "strict"),
+        *_ca30_expected("app/utils/decisions.py", 1, "decide", "run_was_cancelled"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        # a boolean result
+        "    def holds(self) -> bool:\n        return self._limit > 0",
+        # parameters that are not boolean: a list of them, an optional int, a None or 0 default
+        "    def count(self, flags: list[bool], limit: int | None = None, start=0) -> int:\n"
+        "        return len(flags)",
+        # a parameter whose type is a function that takes a boolean
+        "    def each(self, visit: Callable[[bool], None]) -> None:\n        visit(self._limit > 0)",
+        # a closure and a lambda written inside the method
+        "    def toggle(self) -> int:\n"
+        "        def flip(open: bool, strict=True) -> bool:\n"
+        "            return not open\n\n"
+        "        pick = lambda strict=False: strict  # noqa: E731\n"
+        "        return int(flip(pick()))",
+        # a property setter
+        "    @property\n    def strict(self) -> bool:\n        return self._limit > 0\n\n"
+        "    @strict.setter\n    def strict(self, value: bool) -> None:\n        self._limit = int(value)",
+        # an @overload stub
+        "    @overload\n    def pick(self, strict: bool) -> str: ...\n\n"
+        "    @typing.overload\n    def pick(self, strict: int) -> str: ...",
+    ],
+)
+def test_ca30_shapes_that_are_not_flag_arguments_pass(tmp_path: Path, method: str) -> None:
+    assert run_all(_flags_tree(tmp_path, _ERROR_RULES.format(method=method))) == []
+
+
+def test_ca30_record_fields_pass(tmp_path: Path) -> None:
+    source = (
+        "from dataclasses import dataclass\n\n\n@dataclass(frozen=True)\nclass RunState:\n"
+        "    cancelled: bool\n    linked: bool = False\n    refused: bool | None = None\n"
+    )
+    assert run_all(_flags_tree(tmp_path, source, "app/use_cases/run_state.py")) == []
+
+
+def test_ca30_skips_generated_dirs(tmp_path: Path) -> None:
+    source = "def query(game_id: str, strict: bool) -> str:\n    return game_id\n"
+    root = _flags_tree(tmp_path, source, "app/infrastructure/providers/q.py")
+    gen = root / "app" / "infrastructure" / "sqlc"
+    gen.mkdir()
+    (root / "app" / "infrastructure" / "providers" / "q.py").rename(gen / "queries.py")
+    config = Config(generated_dirs=["infrastructure/sqlc"])
+    assert MECHANICAL_CHECKS["CA-30"](Ctx(root, config)) == []
+    assert _ca30_view(MECHANICAL_CHECKS["CA-30"](Ctx(root, Config())) or []) == _ca30_expected(
+        "app/infrastructure/sqlc/queries.py", 1, "query", "strict"
+    )
+
+
+def test_ca30_on_by_default_and_ranked_s4() -> None:
+    from arch_checks import SEVERITY
+
+    assert Config().flag_argument_check is True
+    assert SEVERITY["CA-30"] == "S4"
+
+
+def test_ca30_switched_off_is_na(tmp_path: Path) -> None:
+    import json
+
+    root = _flags_tree(tmp_path, _decide("applier_error: Exception, run_was_cancelled: bool"))
+    config = Config(flag_argument_check=False)
+    assert MECHANICAL_CHECKS["CA-30"](Ctx(root, config)) is None
+    assert run_all(root, config) == []
+    overrides = tmp_path / "overrides.json"
+    overrides.write_text(json.dumps({"flag_argument_check": False, "function_examples_check": False}))
+    result = _run_cli("--root", str(root), "--config", str(overrides))
+    assert result.returncode == 0
+    assert "N/A   CA-30  switched off (Config.flag_argument_check is false)" in result.stdout
+    assert "CA-30 no-flag-arguments" not in result.stdout
+    overrides.write_text(json.dumps({"function_examples_check": False}))
+    result = _run_cli("--root", str(root), "--config", str(overrides))
+    assert result.returncode == 1
+    assert "FAIL  CA-30 no-flag-arguments  app/use_cases/error_rules.py:9" in result.stdout
+    assert "what: `ErrorRules.decide` takes the boolean parameter `run_was_cancelled`" in result.stdout
+
+
+def test_ca30_exception_silences_one_function(tmp_path: Path) -> None:
+    """A method that must keep its boolean parameter (an outside interface declares it) is listed
+    in the exceptions with its reason and owner; the entry silences that method only."""
+    method = (
+        "    def decide(self, run_was_cancelled: bool) -> str:\n        return str(self._limit)\n\n"
+        "    def allow(self, strict: bool) -> str:\n        return str(self._limit)"
+    )
+    exception = {
+        "rule": "CA-30",
+        "path": "app/use_cases/error_rules.py:ErrorRules.decide",
+        "reason": "an outside interface declares decide(bool)",
+        "owner": "selftest",
+    }
+    root = _flags_tree(tmp_path, _ERROR_RULES.format(method=method))
+    found = run_all(root, Config(arch_exceptions=[exception]))
+    assert _ca30_view(found) == _ca30_expected("app/use_cases/error_rules.py", 12, "ErrorRules.allow", "strict")

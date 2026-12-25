@@ -30,7 +30,7 @@ func NewSettingsFromEnv() Settings {
 		LogLevel:              e.str("APP_LOG_LEVEL", "info"),
 		StoreCapacity:         e.int("APP_STORE_CAPACITY", 1000),
 		GreetingMaxNameLength: e.int("APP_GREETING_MAX_NAME_LENGTH", 80),
-		NotificationsEnabled:  e.boolean("APP_NOTIFICATIONS_ENABLED", false),
+		NotificationsEnabled:  e.enabled("APP_NOTIFICATIONS_ENABLED"),
 		NotifierURL:           e.str("APP_NOTIFIER_URL", "http://localhost:9999"),
 	}
 }
@@ -55,11 +55,12 @@ func (envReader) int(key string, fallback int) int {
 	return fallback
 }
 
-func (envReader) boolean(key string, fallback bool) bool {
+// enabled reads a switch: off unless the variable is set and parses as true.
+func (envReader) enabled(key string) bool {
 	if v, ok := os.LookupEnv(key); ok {
 		if b, err := strconv.ParseBool(v); err == nil {
 			return b
 		}
 	}
-	return fallback
+	return false
 }

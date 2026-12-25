@@ -96,6 +96,7 @@ project owns its copy after `init`).
 | CA-27 atomic-write-sets | review — no check function. CA-02 catches the loudest symptom (a driver session type imported into a port, `TYPE_CHECKING` imports included) | n/a — review |
 | CA-28 sagas-span-stores | review — no check function. The runner's own shape check rejects a misordered saga before any step runs; the template's `tests/unit/utils/test_saga.py` covers the runner | n/a — review |
 | CA-29 one-composition-root-per-app | review + behaviour tests — no check function yet. Review: `python -X importtime -c "import app.main_<app>" 2>&1` lists the entry point's import closure; another app's builder, container or boot module in it fails. Idiom: `app/main_<app>.py` per app, `app/bootstrap/<app>_container_builder.py` each satisfying a `ContainerBuilder[C]` Protocol, shared wiring in `<feature>_factory.py`. Tests: `references/multiple-apps.md` step 8; the real-process one runs `subprocess.run([sys.executable, "-m", "app.main_<app>"], cwd=tmp_path, env=…)` | n/a — review |
+| CA-30 no-flag-arguments (recommended) | `check_ca_30` — the defs CA-26 walks: every `def`/`async def` at module level or directly in a class body (classes nest; Protocol and ABC stubs and dunders included; defs inside a function body and lambdas never entered) in hand-written source (generated dirs skipped), minus property setters (`@x.setter`) and `@overload` stubs. One finding per boolean parameter, at the `def` line, what "`<qualname>` takes the boolean parameter `<name>`". A parameter is boolean when its annotation is `bool`, `bool \| None`, `None \| bool` or `Optional[bool]` (`typing.Optional[bool]` too), or its default is the literal `True`/`False`: positional-only, positional and keyword-only alike, and `*args`/`**kwargs` annotated `bool` (named `*flags`, `**flags`). `list[bool]`, `Callable[[bool], None]`, a result and a class field pass. On by default; `Config.flag_argument_check = False` returns `None` (N/A) | `pytest tests/architecture -k CA-30` |
 
 Everything else in `rules.md` for each rule (the "why", the smell, the full fix) is prose; the
 table above is the mechanical half only.
@@ -121,7 +122,7 @@ python3 tests/architecture/arch_checks.py --root <repo> --config overrides.json 
 A foreign repo gets CA-23 `N/A` unless its `--config` JSON carries `"placements": [{"glob", "role",
 "class_names"}, …]`. CA-24 is `N/A` when `git` is missing or the root is not inside a git
 work tree; CA-25 is `N/A` when the config sets `"negated_compound_check": false`; CA-26 likewise
-with `"function_examples_check": false`.
+with `"function_examples_check": false`, and CA-30 with `"flag_argument_check": false`.
 
 ## Init mutation check
 

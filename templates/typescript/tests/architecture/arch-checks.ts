@@ -279,6 +279,10 @@ export interface Config {
   // CA-25: flag `!(a && b)` / `!(a || b)` (a negated compound; extract a named predicate).
   negatedCompoundCheck: boolean;
 
+  // CA-30: flag every boolean parameter of a function, method, constructor or method signature
+  // (a `boolean` type, optional or nullable, or a literal true/false default).
+  flagArgumentCheck: boolean;
+
   // CA-23: the closed-world placement manifest — every hand-written file under srcRoot matches
   // exactly one row, first match wins. Empty (the default) = not adopted (N/A), so a foreign-repo
   // audit never floods; this project declares its rows in `PROJECT_PLACEMENTS` (`projectConfig()`).
@@ -362,6 +366,7 @@ export function defaultConfig(): Config {
     ],
     tsconfigPath: "tsconfig.json",
     negatedCompoundCheck: true,
+    flagArgumentCheck: true,
     placements: [], // CA-23 not adopted by default; a project supplies its own (projectConfig)
     bannedTypeSuffixes: ["Driver", "Scheduler"],
   };
@@ -2288,6 +2293,113 @@ export function checkCA25(ctx: Ctx): Finding[] | null {
 }
 
 // =====================================================================================
+// CA-30 no-flag-arguments
+// =====================================================================================
+
+// A boolean parameter leaves half of a rule in the callers that work the flag out. Flagged: the
+// parameters of function declarations, methods, constructors (parameter properties included),
+// method signatures of interfaces and type literals, and a function expression or arrow function
+// that initialises a variable or a class property. Not flagged: `set` accessors, a function-typed
+// parameter or property, and anything inside a function body or passed inline as an argument (a
+// closure or a callback: its signature is its caller's).
+
+const CA30_FIX = "pass what the flag was worked out from, a named value, or split the function in two (CA-30)";
+
+type TSParameter = import("typescript/ast").ParameterDeclaration;
+
+function isNullishTypeNode(ts: TSModule, typeNode: import("typescript/ast").TypeNode): boolean {
+  return (
+    typeNode.kind === ts.SyntaxKind.UndefinedKeyword ||
+    typeNode.kind === ts.SyntaxKind.NullKeyword ||
+    (ts.isLiteralTypeNode(typeNode) && typeNode.literal.kind === ts.SyntaxKind.NullKeyword)
+  );
+}
+
+/** `boolean`, or a union of `boolean` with `undefined` / `null` only. */
+function isBooleanTypeNode(ts: TSModule, typeNode: import("typescript/ast").TypeNode): boolean {
+  if (typeNode.kind === ts.SyntaxKind.BooleanKeyword) return true;
+  if (!ts.isUnionTypeNode(typeNode)) return false;
+  const others = typeNode.types.filter((member) => member.kind !== ts.SyntaxKind.BooleanKeyword);
+  return others.length < typeNode.types.length && others.every((member) => isNullishTypeNode(ts, member));
+}
+
+/** A parameter typed `boolean` (optional or nullable included) or defaulting to a literal true/false. */
+function isBooleanParameter(ts: TSModule, param: TSParameter): boolean {
+  if (param.type !== undefined && isBooleanTypeNode(ts, param.type)) return true;
+  const initializerKind = param.initializer?.kind;
+  return initializerKind === ts.SyntaxKind.TrueKeyword || initializerKind === ts.SyntaxKind.FalseKeyword;
+}
+
+export function checkCA30(ctx: Ctx): Finding[] | null {
+  if (!ctx.config.flagArgumentCheck) return null;
+  const ts = ctx.ts;
+  const findings: Finding[] = [];
+  for (const file of ctx.files()) {
+    const sf = ctx.sourceFile(file);
+    const report = (name: string, parameters: Iterable<TSParameter>, at: TSNode): void => {
+      for (const param of parameters) {
+        if (!isBooleanParameter(ts, param)) continue;
+        findings.push(
+          makeFinding(
+            "CA-30",
+            "no-flag-arguments",
+            ctx.relPath(file),
+            ctx.lineOf(at, sf),
+            `\`${name}\` takes the boolean parameter \`${param.name.getText(sf)}\``,
+            CA30_FIX,
+            name,
+          ),
+        );
+      }
+    };
+    // `owner` is the class, interface or type alias whose member `node` is ("" elsewhere).
+    const visit = (node: TSNode, owner: string): void => {
+      const member = (name: string): string => (owner ? `${owner}.${name}` : name);
+      if (ts.isFunctionDeclaration(node)) {
+        report(node.name?.getText(sf) ?? "(anonymous)", node.parameters, node.name ?? node);
+        return;
+      }
+      if (ts.isMethodDeclaration(node) || ts.isMethodSignature(node)) {
+        report(member(node.name.getText(sf)), node.parameters, node.name);
+        return;
+      }
+      if (ts.isConstructorDeclaration(node)) {
+        report(member("constructor"), node.parameters, node);
+        return;
+      }
+      if (ts.isVariableDeclaration(node) || ts.isPropertyDeclaration(node)) {
+        const initializer = node.initializer === undefined ? undefined : unwrapParens(ts, node.initializer);
+        if (initializer !== undefined && (ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer))) {
+          const name = node.name.getText(sf);
+          report(ts.isPropertyDeclaration(node) ? member(name) : name, initializer.parameters, node.name);
+          return;
+        }
+      }
+      const kind = node.kind;
+      if (
+        ts.isArrowFunction(node) ||
+        ts.isFunctionExpression(node) ||
+        kind === ts.SyntaxKind.GetAccessor ||
+        kind === ts.SyntaxKind.SetAccessor
+      ) {
+        return; // a callback written inline, or an accessor: neither is flagged, and a body is never entered
+      }
+      let childOwner = "";
+      if (ts.isClassDeclaration(node) || kind === ts.SyntaxKind.ClassExpression) {
+        childOwner = (node as import("typescript/ast").ClassDeclaration).name?.getText(sf) ?? "(anonymous)";
+      } else if (ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)) {
+        childOwner = node.name.getText(sf);
+      } else if (kind === ts.SyntaxKind.TypeLiteral) {
+        childOwner = owner; // `type Port = { turn(on: boolean): void }` names its methods `Port.turn`
+      }
+      ts.forEachChild(node, (child) => visit(child, childOwner));
+    };
+    visit(sf, "");
+  }
+  return findings;
+}
+
+// =====================================================================================
 // RP-1 / RP-5 meta-checks
 // =====================================================================================
 
@@ -2384,6 +2496,7 @@ export const MECHANICAL_CHECKS: Record<string, (ctx: Ctx) => Finding[] | null> =
   "CA-23": checkCA23, // returns null (n/a) when not adopted
   "CA-24": checkCA24, // returns null (n/a) outside a git work tree
   "CA-25": checkCA25, // returns null (n/a) when negatedCompoundCheck is false
+  "CA-30": checkCA30, // returns null (n/a) when flagArgumentCheck is false
 };
 
 export const SEVERITY: Record<string, string> = {
@@ -2411,6 +2524,7 @@ export const SEVERITY: Record<string, string> = {
   "CA-23": "S3",
   "CA-24": "S4",
   "CA-25": "S4",
+  "CA-30": "S4",
   "RP-1": "S1",
   "RP-3": "S1",
   "RP-4": "S1",

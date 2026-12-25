@@ -682,7 +682,7 @@ describe.skipIf(!HAS_GIT)("CA-24 sources-are-tracked", () => {
 function ca25Findings(body: string, config: Config = defaultConfig()): Array<[string, number, string]> {
   const root = cleanRepoWith(
     "domain/guard.ts",
-    `export class Guard {\n  constructor(private readonly a: boolean, private readonly b: boolean) {}\n  check(n: number, m: number, s: boolean, x: boolean): boolean {\n    const a = this.a;\n    const b = this.b;\n    return ${body};\n  }\n}\n`,
+    `export class Guard {\n  constructor(private readonly a: number, private readonly b: number) {}\n  check(n: number, m: number, s: number, x: number): boolean {\n    const a = this.a > 0;\n    const b = this.b > 0;\n    return ${body};\n  }\n}\n`,
   );
   return runAll(root, config).map((f) => [f.ruleId, f.line, f.what]);
 }
@@ -703,16 +703,187 @@ describe("CA-25 named-predicates-over-negated-compounds", () => {
   it("negatedCompoundCheck: false reports N/A (null)", () => {
     const config = { ...defaultConfig(), negatedCompoundCheck: false };
     expect(ca25Findings("!(a && b)", config)).toEqual([]);
-    const root = cleanRepoWith("domain/guard.ts", "export const g = (a: boolean, b: boolean): boolean => !(a && b);\n");
+    const root = cleanRepoWith("domain/guard.ts", "export const g = (a: number, b: number): boolean => !(a && b);\n");
     expect(MECHANICAL_CHECKS["CA-25"]?.(createCtx(TS_MODULE, root, config))).toBeNull();
   });
 
   it("is on by default at S4 with the fix text", () => {
     expect(defaultConfig().negatedCompoundCheck).toBe(true);
     expect(SEVERITY["CA-25"]).toBe("S4");
-    const root = cleanRepoWith("domain/guard.ts", "export const g = (a: boolean, b: boolean): boolean => !(a && b);\n");
+    const root = cleanRepoWith("domain/guard.ts", "export const g = (a: number, b: number): boolean => !(a && b);\n");
     const hit = runAll(root).find((f) => f.ruleId === "CA-25");
     expect(hit?.fix).toBe("extract a named predicate (`while (!this.drained())`); never De Morgan it into `!a || !b`");
+  });
+});
+
+// ---- CA-30 no-flag-arguments ----
+
+const CA30_FIX = "pass what the flag was worked out from, a named value, or split the function in two (CA-30)";
+
+type Ca30Row = [ruleId: string, path: string, line: number, what: string, fix: string];
+
+function ca30Findings(relFile: string, text: string, config: Config = defaultConfig()): Ca30Row[] {
+  const root = cleanRepoWith(relFile, text);
+  return runAll(root, config).map((f) => [f.ruleId, f.path, f.line, f.what, f.fix]);
+}
+
+function ca30Expected(relFile: string, line: number, fn: string, ...parameters: string[]): Ca30Row[] {
+  return parameters.map((p) => ["CA-30", `src/${relFile}`, line, `\`${fn}\` takes the boolean parameter \`${p}\``, CA30_FIX]);
+}
+
+/** A domain class whose `member` starts at line 4. */
+function errorRules(member: string): string {
+  return `export class ErrorRules {\n  constructor(private readonly limit: number) {}\n\n${member}\n}\n`;
+}
+
+/** `ErrorRules` with a `decide` method taking `parameters`. */
+function decideMethod(parameters: string, head = "decide"): string {
+  return errorRules(`  ${head}(${parameters}): string {\n    return String(this.limit);\n  }`);
+}
+
+describe("CA-30 no-flag-arguments", () => {
+  const flaggedParameters: Array<[parameters: string, flagged: string[]]> = [
+    ["applierError: Error, runWasCancelled: boolean", ["runWasCancelled"]],
+    ["applierError: Error, runWasCancelled?: boolean", ["runWasCancelled"]],
+    ["applierError: Error, runWasCancelled: boolean | undefined", ["runWasCancelled"]],
+    ["applierError: Error, runWasCancelled: null | boolean", ["runWasCancelled"]],
+    ["applierError: Error, runWasCancelled: boolean | null | undefined", ["runWasCancelled"]],
+    ["applierError: Error, retry = true", ["retry"]],
+    ["applierError: Error, strict: unknown = false", ["strict"]],
+    ["linked: boolean, applierError: Error, refused = false", ["linked", "refused"]],
+  ];
+  for (const [parameters, flagged] of flaggedParameters) {
+    it(`a method taking \`${parameters}\` fails once per boolean parameter`, () => {
+      expect(ca30Findings("domain/error-rules.ts", decideMethod(parameters))).toEqual(
+        ca30Expected("domain/error-rules.ts", 4, "ErrorRules.decide", ...flagged),
+      );
+    });
+  }
+
+  it("a private async method and a static method fail", () => {
+    for (const head of ["private async decide", "static decide"]) {
+      const source = decideMethod("applierError: Error, runWasCancelled: boolean", head).replace("this.limit", "applierError");
+      expect(ca30Findings("domain/error-rules.ts", source)).toEqual(
+        ca30Expected("domain/error-rules.ts", 4, "ErrorRules.decide", "runWasCancelled"),
+      );
+    }
+  });
+
+  it("an arrow function that initialises a class property fails", () => {
+    const member = "  readonly decide = (applierError: Error, runWasCancelled: boolean): string => String(applierError);";
+    expect(ca30Findings("domain/error-rules.ts", errorRules(member))).toEqual(
+      ca30Expected("domain/error-rules.ts", 4, "ErrorRules.decide", "runWasCancelled"),
+    );
+  });
+
+  it("a constructor parameter property fails at the constructor's line", () => {
+    const source =
+      "export class StrictRules {\n  constructor(\n    private readonly limit: number,\n    private readonly strict: boolean,\n  ) {}\n}\n";
+    expect(ca30Findings("domain/strict-rules.ts", source)).toEqual(
+      ca30Expected("domain/strict-rules.ts", 2, "StrictRules.constructor", "strict"),
+    );
+  });
+
+  it("a method signature of an interface and of a type literal fails", () => {
+    const iface = "export interface RunGate {\n  name(): string;\n  allow(runWasCancelled: boolean): string;\n}\n";
+    expect(ca30Findings("use-cases/ports/run-gate.ts", iface)).toEqual(
+      ca30Expected("use-cases/ports/run-gate.ts", 3, "RunGate.allow", "runWasCancelled"),
+    );
+    const literal = "export type RunGate = {\n  allow(runWasCancelled?: boolean): string;\n};\n";
+    expect(ca30Findings("use-cases/ports/run-gate.ts", literal)).toEqual(
+      ca30Expected("use-cases/ports/run-gate.ts", 2, "RunGate.allow", "runWasCancelled"),
+    );
+  });
+
+  it("a function declaration fails", () => {
+    const source =
+      "/** Decides. */\nexport function decide(applierError: Error, runWasCancelled: boolean): string {\n  return String(applierError) + String(runWasCancelled);\n}\n";
+    expect(ca30Findings("utils/decide.ts", source)).toEqual(ca30Expected("utils/decide.ts", 2, "decide", "runWasCancelled"));
+  });
+
+  it("an arrow function or a function expression assigned to a const fails", () => {
+    const arrow = "export const decide = (applierError: Error, runWasCancelled: boolean): string => String(applierError);\n";
+    expect(ca30Findings("utils/decide.ts", arrow)).toEqual(ca30Expected("utils/decide.ts", 1, "decide", "runWasCancelled"));
+    const expression = "export const decide = function (applierError: Error, retry = false): string {\n  return String(applierError) + String(retry);\n};\n";
+    expect(ca30Findings("utils/decide.ts", expression)).toEqual(ca30Expected("utils/decide.ts", 1, "decide", "retry"));
+  });
+
+  const notFlagged: Array<[shape: string, member: string]> = [
+    ["a boolean result", "  holds(): boolean {\n    return this.limit > 0;\n  }"],
+    ["a boolean class field", "  private closed = false;\n  readonly strict: boolean = true;\n\n  close(): void {\n    this.closed = true;\n  }"],
+    ["a function-typed parameter that takes a boolean", "  each(visit: (open: boolean) => void): void {\n    visit(this.limit > 0);\n  }"],
+    [
+      "a callback written inline as an argument",
+      "  count(flags: readonly boolean[]): number {\n    return flags.filter((flag: boolean, _index: number, _all: boolean[], strict = true) => flag && strict).length + this.limit;\n  }",
+    ],
+    [
+      "closures inside a method body",
+      "  toggle(): boolean {\n    const flip = (open: boolean): boolean => !open;\n    function pick(strict = false): boolean {\n      return strict;\n    }\n    return flip(pick()) && this.limit > 0;\n  }",
+    ],
+    ["a set accessor", "  get strict(): boolean {\n    return this.limit > 0;\n  }\n\n  set strict(value: boolean) {\n    void value;\n  }"],
+    [
+      "parameters that are not boolean",
+      "  pick(mode: boolean | string, count?: number, start = 0, ...flags: boolean[]): string {\n    return String(mode) + String(count ?? start) + String(flags.length + this.limit);\n  }",
+    ],
+  ];
+  for (const [shape, member] of notFlagged) {
+    it(`${shape} passes`, () => {
+      expect(ca30Findings("domain/error-rules.ts", errorRules(member))).toEqual([]);
+    });
+  }
+
+  it("a record's boolean fields and function-typed property pass", () => {
+    const source =
+      "export interface RunState {\n  readonly cancelled: boolean;\n  readonly linked?: boolean;\n  readonly onDone: (ok: boolean) => void;\n}\n";
+    expect(ca30Findings("use-cases/ports/run-state.ts", source)).toEqual([]);
+  });
+
+  it("a callback written inline at module level passes", () => {
+    const source = "export const OPEN: readonly boolean[] = [true, false].filter((open: boolean, _index: number, _all: boolean[], strict = true) => open && strict);\n";
+    expect(ca30Findings("utils/open.ts", source)).toEqual([]);
+  });
+
+  it("flagArgumentCheck: false reports N/A (null)", () => {
+    const config = { ...defaultConfig(), flagArgumentCheck: false };
+    const source = decideMethod("applierError: Error, runWasCancelled: boolean");
+    expect(ca30Findings("domain/error-rules.ts", source, config)).toEqual([]);
+    const root = cleanRepoWith("domain/error-rules.ts", source);
+    expect(MECHANICAL_CHECKS["CA-30"]?.(createCtx(TS_MODULE, root, config))).toBeNull();
+    const configFile = path.join(root, "arch-overrides.json");
+    fs.writeFileSync(configFile, JSON.stringify({ flagArgumentCheck: false }));
+    const off = runCli("--root", root, "--config", configFile);
+    expect(off.status, off.stderr).toBe(0);
+    expect(off.stdout).toContain("N/A   CA-30  not adopted by this project");
+    const on = runCli("--root", root);
+    expect(on.status, on.stderr).toBe(1);
+    expect(on.stdout).toContain("FAIL  CA-30 no-flag-arguments  src/domain/error-rules.ts:4");
+    expect(on.stdout).toContain("what: `ErrorRules.decide` takes the boolean parameter `runWasCancelled`");
+  });
+
+  it("is on by default at S4", () => {
+    expect(defaultConfig().flagArgumentCheck).toBe(true);
+    expect(SEVERITY["CA-30"]).toBe("S4");
+  });
+
+  it("an exception entry silences one function only", () => {
+    // A method that must keep its boolean parameter (an outside interface declares it) is listed
+    // in the exceptions with its reason and owner.
+    const member =
+      "  decide(runWasCancelled: boolean): string {\n    return String(this.limit);\n  }\n\n  allow(strict: boolean): string {\n    return String(this.limit);\n  }";
+    const config: Config = {
+      ...defaultConfig(),
+      archExceptions: [
+        {
+          rule: "CA-30",
+          path: "src/domain/error-rules.ts:ErrorRules.decide",
+          reason: "an outside interface declares decide(boolean)",
+          owner: "selftest",
+        },
+      ],
+    };
+    expect(ca30Findings("domain/error-rules.ts", errorRules(member), config)).toEqual(
+      ca30Expected("domain/error-rules.ts", 8, "ErrorRules.allow", "strict"),
+    );
   });
 });
 
